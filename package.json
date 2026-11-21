@@ -14,7 +14,8 @@
     "test:buddy-inbox-webhook": "node scripts/test-buddy-inbox-webhook.mjs",
     "test:reminder-safety": "node scripts/test-reminder-safety.mjs",
     "test:reminder-behavior": "node scripts/test-reminder-behavior.mjs",
-    "test:calendar-reminders-api": "node scripts/test-calendar-reminders-api.mjs"
+    "test:calendar-reminders-api": "node scripts/test-calendar-reminders-api.mjs",
+    "test:crm-bridge": "node scripts/test-crm-bridge.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0"

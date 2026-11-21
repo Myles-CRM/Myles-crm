@@ -1,0 +1,23 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';
+const owner='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',other='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',requestId='11111111-1111-4111-8111-111111111111';
+Object.assign(process.env,{SUPABASE_URL:'https://zgbzjeiprratbyjnsbge.supabase.co',SUPABASE_SERVICE_KEY:'unit-test-only',CRM_ASSISTANT_TOKEN:'unit-test-token',CRM_OWNER_UID:owner});
+const rows=[];let clients=0;
+globalThis.__crmTestClient=()=>{clients++;return {from(table){const filters=[];let inserted;
+ const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},in(k,v){filters.push([k,v]);return this;},is(){return this;},order(){return this;},limit(){return this;},insert(row){inserted={...row};return this;},async single(){if(rows.some(r=>r.id===inserted.id))return {error:{code:'23505'}};const row={...inserted,id:inserted.id||requestId,table};rows.push(row);return {data:{id:row.id}};},async maybeSingle(){return {data:rows.find(r=>r.table===table&&filters.every(([k,v])=>r[k]===v))||null};},then(resolve,reject){try{assert(filters.some(([k,v])=>k==='owner_id'&&v===owner));return Promise.resolve({data:rows.filter(r=>r.table===table&&filters.every(([k,v])=>Array.isArray(v)?v.includes(r[k]):r[k]===v))}).then(resolve,reject);}catch(e){return Promise.reject(e).then(resolve,reject);}}};return q;
+ }};};
+let source=fs.readFileSync(new URL('../api/assistant-crm.js',import.meta.url),'utf8').replace("import { createClient } from '@supabase/supabase-js';",'const createClient = globalThis.__crmTestClient;').replace("'../lib/auth.js'",JSON.stringify(new URL('../lib/auth.js',import.meta.url).href));
+const {default:handler}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+async function call(body,token='unit-test-token'){let status,response;const req={method:'POST',headers:{authorization:'Bearer '+token},body};const res={setHeader(){},status(n){status=n;return this;},json(x){response=x;return this;}};await handler(req,res);return {status,body:response};}
+assert.equal((await call({action:'list_notes'},'wrong')).status,401);assert.equal(clients,0);
+assert.equal((await call({action:'raw_sql',sql:'anything'})).status,400);assert.equal(clients,0);
+let r=await call({action:'add_contact',data:{first_name:'Test',owner_id:other}});assert.equal(r.status,200);assert.equal(rows.at(-1).owner_id,owner);
+r=await call({action:'add_event',data:{title:'Test event',date:'2026-11-21',owner_id:other}});assert.equal(r.status,200);assert.equal(rows.at(-1).owner_id,owner);
+rows.length=0;
+r=await call({action:'add_note',data:{category:'homework',content:'One note\nwith two lines',request_id:requestId,owner_id:other}});assert.equal(r.status,200);assert.equal(r.body.mode,'append');assert.equal(rows.length,1);assert.equal(rows[0].owner_id,owner);assert.equal(rows[0].title,'buddy-append:homework');assert.equal(rows[0].body,'One note\nwith two lines');
+r=await call({action:'add_note',data:{category:'homework',content:'One note\nwith two lines',request_id:requestId}});assert.equal(r.status,200);assert(r.body.replayed);assert.equal(rows.length,1);
+r=await call({action:'add_note',data:{category:'homework',content:'Different content',request_id:requestId}});assert.equal(r.status,409);assert.equal(rows[0].body,'One note\nwith two lines');
+rows[0].owner_id=other;r=await call({action:'add_note',data:{category:'homework',content:'One note\nwith two lines',request_id:requestId}});assert.equal(r.status,409);assert(!JSON.stringify(r.body).includes(other));rows[0].owner_id=owner;
+r=await call({action:'list_notes',category:'homework',limit:1});assert.equal(r.status,200);assert.equal(r.body.items.length,1);
+assert.equal((await call({action:'add_note',data:{category:'unknown',content:'No'}})).status,400);
+assert.equal((await call({action:'add_note',data:{category:'general',content:'No',request_id:'invalid'}})).status,400);
+console.log('API behavior passed: auth and action allowlist, fixed owner, append-only notes, exact retry replay, mismatch/other-owner conflict, category reads and input validation.');

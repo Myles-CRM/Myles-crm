@@ -52,7 +52,9 @@ function rowForAction(action, data) {
     const category = text(data.category, 80);
     const content = text(data.content, 50000);
     if (!['homework', 'guitar', 'trumpet', 'bass', 'double-bass', 'drums', 'piano', 'general'].includes(category) || !content) throw new Error('valid category and content are required');
-    return { table: 'notes', row: { owner_id: CRM_OWNER_UID, title: category, body: content } };
+    const requestId = data.request_id;
+    if (requestId !== undefined && !validUuid(requestId)) throw new Error('request_id must be a UUID');
+    return { table: 'notes', row: { ...(requestId ? { id: requestId } : {}), owner_id: CRM_OWNER_UID, title: 'buddy-append:' + category, body: content } };
   }
   return null;
 }
@@ -85,9 +87,16 @@ export default async function handler(req, res) {
   try {
     if (add) {
       const { data, error } = await supabase.from(add.table).insert(add.row).select('id').single();
-      if (error) throw error;
+      if (error) {
+        if (error.code === '23505' && add.table === 'notes' && add.row.id) {
+          const existing = await supabase.from('notes').select('id, body').eq('owner_id', CRM_OWNER_UID).eq('title', add.row.title).eq('id', add.row.id).maybeSingle();
+          if (!existing.error && existing.data && existing.data.body === add.row.body) return reply(res, 200, { ok: true, id: existing.data.id, mode: 'append', replayed: true });
+          return reply(res, 409, { ok: false, error: 'request_id already used for a different request' });
+        }
+        throw error;
+      }
       console.info('assistant_crm_action', { actor: 'Buddy', action, rowId: data.id });
-      return reply(res, 200, { ok: true, id: data.id });
+      return reply(res, 200, { ok: true, id: data.id, ...(add.table === 'notes' ? { mode: 'append' } : {}) });
     }
 
     const table = action.endsWith('contacts') ? 'contacts' : action.endsWith('events') ? 'events' : 'notes';
@@ -99,7 +108,7 @@ export default async function handler(req, res) {
         : 'id, owner_id, title, body, created_at';
     let query = supabase.from(table).select(columns).eq('owner_id', CRM_OWNER_UID).order('created_at', { ascending: false }).limit(limit);
     if (table !== 'notes') query = query.is('deleted_at', null);
-    if (table === 'notes' && body.category) query = query.eq('title', text(body.category, 80));
+    if (table === 'notes' && body.category) { const category = text(body.category, 80); query = query.in('title', [category, 'buddy-append:' + category, 'buddy-remove:' + category]); }
     const { data, error } = await query;
     if (error) throw error;
     console.info('assistant_crm_action', { actor: 'Buddy', action, count: data?.length || 0 });
