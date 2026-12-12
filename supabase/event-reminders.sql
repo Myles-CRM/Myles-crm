@@ -68,6 +68,13 @@ set event_version = coalesce(event_version, id::text),
 update public.event_reminders
 set event_at = (event_date::text || ' ' || coalesce(nullif(event_time, ''), '06:30'))::timestamp at time zone event_timezone
 where event_at is null;
+-- Backfill legacy reminder ownership from the already owner-scoped event row.
+update public.event_reminders reminder
+set owner_id = event.owner_id
+from public.events event
+where reminder.owner_id is null
+  and reminder.event_id = event.id::text
+  and event.deleted_at is null;
 update public.event_reminders set created_at = coalesce(created_at, now());
 update public.event_reminders
 set due_at = event_at - make_interval(mins => reminder_minutes)
@@ -171,7 +178,7 @@ begin
 
   update public.event_reminders
   set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Superseded by a newer event version'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
+  where event_id = p_event_id and (owner_id = v_owner_id or owner_id is null) and status in ('pending', 'processing');
 
   if not p_enabled then return; end if;
 
@@ -220,7 +227,7 @@ begin
   ) then raise exception 'Event is not owned by the authenticated CRM owner'; end if;
   update public.event_reminders
   set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled with event'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
+  where event_id = p_event_id and (owner_id = v_owner_id or owner_id is null) and status in ('pending', 'processing');
   get diagnostics v_count = row_count;
   return v_count;
 end;
