@@ -31,6 +31,7 @@ for (const marker of [
   'Backfill legacy reminder ownership',
   'Cancelled because the event is missing or deleted',
   '(owner_id = v_owner_id or owner_id is null)',
+  'drop policy if exists "Reminder RPC owns inserts"',
   'event_at >= p_now - make_interval(hours => p_grace_hours)',
   'claim_token = gen_random_uuid()::text',
   'complete_event_reminder',

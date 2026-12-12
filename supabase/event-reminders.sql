@@ -1,5 +1,6 @@
 -- CRM calendar reminder jobs. Run this migration in Supabase before enabling the new UI.
 -- Reminder delivery is authoritative in this table; calendar metadata is only display state.
+begin;
 create table if not exists public.event_reminders (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid,
@@ -317,5 +318,7 @@ grant execute on function public.complete_event_reminder(uuid,text,boolean,text,
 
 alter table public.event_reminders enable row level security;
 drop policy if exists "Anyone can add event reminders" on public.event_reminders;
+drop policy if exists "Reminder RPC owns inserts" on public.event_reminders;
 create policy "Reminder RPC owns inserts" on public.event_reminders for insert to authenticated with check (false);
 -- Service role performs claims and delivery updates; the browser uses the two RPCs above.
+commit;
