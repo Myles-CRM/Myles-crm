@@ -743,7 +743,8 @@
 
         try {
           if (event.source === 'cloud') {
-            await deleteCloudReminders(event);
+            const reminderCancellation = await deleteCloudReminders(event);
+            if (reminderCancellation.authRequired) throw new Error('Sign in again before deleting an event with a reminder.');
             await deleteCloudEvent(event);
             saveLocalEvents(loadLocalEvents().filter((savedEvent) => savedEvent.cloudEventId !== String(event.id)));
           }
