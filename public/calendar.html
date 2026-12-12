@@ -672,44 +672,40 @@
       }
 
       async function saveCloudReminder(event, cloudEvent) {
-        if (!cloudEvent?.id) return { saved: false, skipped: true };
-        const token = localStorage.getItem('crm_admin_passcode') || '';
-        if (!token) return { saved: false, skipped: true, authRequired: true };
-        const response = await fetch('/api/calendar-reminders', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'replace', data: {
-            p_event_id: String(cloudEvent.id),
-            p_event_version: String(event.reminderVersion || newReminderVersion()),
-            p_event_title: event.title,
-            p_event_date: event.date,
-            p_event_time: event.time || null,
-            p_event_timezone: 'Australia/Adelaide',
-            p_event_location: event.location || null,
-            p_minutes: Number(event.reminderMinutes),
-            p_email: event.reminderEmail || reminderEmailAddress,
-            p_enabled: Boolean(event.reminderEnabled),
-          } }),
+        if (!cloudEvent?.id || !window.supabase) return { saved: false, skipped: true };
+        const { data, error } = await window.supabase.rpc('replace_event_reminder', {
+          p_event_id: String(cloudEvent.id),
+          p_event_version: String(event.reminderVersion || newReminderVersion()),
+          p_event_title: event.title,
+          p_event_date: event.date,
+          p_event_time: event.time || null,
+          p_event_timezone: 'Australia/Adelaide',
+          p_event_location: event.location || null,
+          p_minutes: Number(event.reminderMinutes),
+          p_email: event.reminderEmail || reminderEmailAddress,
+          p_enabled: Boolean(event.reminderEnabled),
         });
-        if (response.status === 401) return { saved: false, skipped: true, authRequired: true };
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || 'Reminder save failed');
-        return { saved: Boolean(result.data), skipped: !result.data };
+        if (error) {
+          if (/authenticated owner|server owner|required|permission|JWT/i.test(error.message || '')) {
+            return { saved: false, skipped: true, authRequired: true };
+          }
+          throw error;
+        }
+        return { saved: Boolean(data), skipped: !data };
       }
 
       async function deleteCloudReminders(event) {
-        if (!event?.id) return { skipped: true };
-        const token = localStorage.getItem('crm_admin_passcode') || '';
-        if (!token) return { skipped: true, authRequired: true };
-        const response = await fetch('/api/calendar-reminders', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'cancel', eventId: String(event.id) }),
+        if (!event?.id || !window.supabase) return { skipped: true };
+        const { data, error } = await window.supabase.rpc('cancel_event_reminders', {
+          p_event_id: String(event.id),
         });
-        if (response.status === 401) return { skipped: true, authRequired: true };
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || 'Reminder cancellation failed');
-        return { cancelled: true, count: result.data };
+        if (error) {
+          if (/authenticated owner|server owner|required|permission|JWT/i.test(error.message || '')) {
+            return { skipped: true, authRequired: true };
+          }
+          throw error;
+        }
+        return { cancelled: true, count: data };
       }
 
       function getSourceLabel(event) {
@@ -1133,7 +1129,7 @@
             cloudEventId: String(cloudEvent.id),
             isCloudMeta: true,
           });
-          if (reminderResult.authRequired) return 'Changes saved to cloud. Save the Admin passcode to enable email reminders.';
+          if (reminderResult.authRequired) return 'Changes saved to cloud. Sign in again to enable email reminders.';
           return reminderResult.saved ? 'Changes saved to cloud. Email reminder is queued.' : 'Changes saved to cloud.';
         }
 
@@ -1168,7 +1164,7 @@
             });
             saveLocalEvents(localEvents);
             if (eventDraft.reminderEnabled && reminderResult.authRequired) {
-              eventSaveStatus.textContent = 'Saved to Supabase. Save the Admin passcode to enable email reminders.';
+              eventSaveStatus.textContent = 'Saved to Supabase. Sign in again to enable email reminders.';
             } else if (eventDraft.reminderEnabled && reminderResult.saved) {
               eventSaveStatus.textContent = 'Saved to Supabase. Email reminder is queued.';
             } else if (eventDraft.reminderEnabled) {
