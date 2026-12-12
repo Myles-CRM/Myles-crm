@@ -26,6 +26,8 @@ for (const marker of [
   'Authenticated owner or server owner is required',
   "= 'service_role'",
   'owner_id = v_owner_id',
+  'Event is not owned by the authenticated CRM owner',
+  'where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null',
   'event_at >= p_now - make_interval(hours => p_grace_hours)',
   'claim_token = gen_random_uuid()::text',
   'complete_event_reminder',
@@ -45,6 +47,9 @@ assert.match(worker, /completionUncertain/);
 assert.match(calendar, /p_event_timezone: 'Australia\/Adelaide'/);
 assert.match(calendar, /crypto\?\.randomUUID/);
 assert.match(calendar, /newReminderVersion/);
+assert.match(calendar, /Event changes saved to Supabase, but the reminder was not saved/);
+assert.match(calendar, /Saved to Supabase, but the reminder was not saved/);
+assert.match(calendar, /await deleteCloudReminders\(event\);\s+await deleteCloudEvent\(event\);/);
 assert.match(calendar, /rpc\('replace_event_reminder'/);
 assert.match(calendar, /rpc\('cancel_event_reminders'/);
 assert.doesNotMatch(calendar, /crm_admin_passcode|CRM_ADMIN_TOKEN|api\/calendar-reminders/);

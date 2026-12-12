@@ -147,6 +147,10 @@ begin
     raise exception 'Authenticated owner or server owner is required';
   end if;
   if p_event_id is null or length(trim(p_event_id)) = 0 or length(p_event_id) > 200 then raise exception 'Event id is invalid'; end if;
+  if not exists (
+    select 1 from public.events
+    where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null
+  ) then raise exception 'Event is not owned by the authenticated CRM owner'; end if;
   if p_event_version is null or length(trim(p_event_version)) = 0 or length(p_event_version) > 200 then raise exception 'Event version is invalid'; end if;
   if p_event_title is null or length(trim(p_event_title)) = 0 or length(p_event_title) > 500 then raise exception 'Event title is invalid'; end if;
   if p_event_date is null then raise exception 'Event date is required'; end if;
@@ -210,6 +214,10 @@ begin
   else
     raise exception 'Authenticated owner or server owner is required';
   end if;
+  if not exists (
+    select 1 from public.events
+    where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null
+  ) then raise exception 'Event is not owned by the authenticated CRM owner'; end if;
   update public.event_reminders
   set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled with event'
   where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');

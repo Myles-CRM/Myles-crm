@@ -743,8 +743,8 @@
 
         try {
           if (event.source === 'cloud') {
-            await deleteCloudEvent(event);
             await deleteCloudReminders(event);
+            await deleteCloudEvent(event);
             saveLocalEvents(loadLocalEvents().filter((savedEvent) => savedEvent.cloudEventId !== String(event.id)));
           }
           if (event.source === 'local') deleteLocalEvent(event);
@@ -1118,10 +1118,12 @@
         if (editingEventSource === 'cloud') {
           const cloudEvent = await updateCloudEvent(editingEventId, eventDraft);
           let reminderResult = { saved: false, skipped: true };
+          let reminderError = null;
           try {
             reminderResult = await saveCloudReminder(eventDraft, cloudEvent);
-          } catch (reminderError) {
-            console.warn('Could not save updated reminder row', reminderError);
+          } catch (error) {
+            reminderError = error;
+            console.warn('Could not save updated reminder row', error);
           }
           upsertLocalEvent({
             ...eventDraft,
@@ -1130,6 +1132,7 @@
             isCloudMeta: true,
           });
           if (reminderResult.authRequired) return 'Changes saved to cloud. Sign in again to enable email reminders.';
+          if (reminderError) return 'Event changes saved to Supabase, but the reminder was not saved. Save again to retry.';
           return reminderResult.saved ? 'Changes saved to cloud. Email reminder is queued.' : 'Changes saved to cloud.';
         }
 
@@ -1151,10 +1154,12 @@
           } else {
             const cloudEvent = await saveCloudEvent(eventDraft);
             let reminderResult = { saved: false, skipped: true };
+            let reminderError = null;
             try {
               reminderResult = await saveCloudReminder(eventDraft, cloudEvent);
-            } catch (reminderError) {
-              console.warn('Could not save reminder row', reminderError);
+            } catch (error) {
+              reminderError = error;
+              console.warn('Could not save reminder row', error);
             }
             localEvents.push({
               ...eventDraft,
@@ -1165,6 +1170,8 @@
             saveLocalEvents(localEvents);
             if (eventDraft.reminderEnabled && reminderResult.authRequired) {
               eventSaveStatus.textContent = 'Saved to Supabase. Sign in again to enable email reminders.';
+            } else if (eventDraft.reminderEnabled && reminderError) {
+              eventSaveStatus.textContent = 'Saved to Supabase, but the reminder was not saved. Save the event again to retry.';
             } else if (eventDraft.reminderEnabled && reminderResult.saved) {
               eventSaveStatus.textContent = 'Saved to Supabase. Email reminder is queued.';
             } else if (eventDraft.reminderEnabled) {
