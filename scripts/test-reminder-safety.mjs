@@ -29,6 +29,7 @@ for (const marker of [
   'Event is not owned by the authenticated CRM owner',
   'where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null',
   'Backfill legacy reminder ownership',
+  'Cancelled because the event is missing or deleted',
   '(owner_id = v_owner_id or owner_id is null)',
   'event_at >= p_now - make_interval(hours => p_grace_hours)',
   'claim_token = gen_random_uuid()::text',

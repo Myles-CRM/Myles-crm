@@ -75,6 +75,14 @@ from public.events event
 where reminder.owner_id is null
   and reminder.event_id = event.id::text
   and event.deleted_at is null;
+-- Do not deliver legacy reminders whose event was deleted or no longer exists.
+update public.event_reminders reminder
+set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled because the event is missing or deleted'
+where reminder.status in ('pending', 'processing')
+  and not exists (
+    select 1 from public.events event
+    where event.id::text = reminder.event_id and event.deleted_at is null
+  );
 update public.event_reminders set created_at = coalesce(created_at, now());
 update public.event_reminders
 set due_at = event_at - make_interval(mins => reminder_minutes)
