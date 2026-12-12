@@ -295,8 +295,8 @@ revoke all on function public.replace_event_reminder(text,text,text,date,text,te
 revoke all on function public.cancel_event_reminders(text,uuid) from public, anon, authenticated;
 revoke all on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) from public, anon, authenticated;
 revoke all on function public.complete_event_reminder(uuid,text,boolean,text,text) from public, anon, authenticated;
-grant execute on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) to authenticated, service_role;
-grant execute on function public.cancel_event_reminders(text,uuid) to authenticated, service_role;
+grant execute on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) to service_role;
+grant execute on function public.cancel_event_reminders(text,uuid) to service_role;
 grant execute on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) to service_role;
 grant execute on function public.complete_event_reminder(uuid,text,boolean,text,text) to service_role;
 

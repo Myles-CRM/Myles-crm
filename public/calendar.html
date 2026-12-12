@@ -671,41 +671,51 @@
         return new Date(eventDateTime.getTime() - minutesBefore * 60 * 1000).toISOString();
       }
 
+      async function reminderSessionToken() {
+        if (!window.supabase?.auth) return '';
+        const { data, error } = await window.supabase.auth.getSession();
+        return error ? '' : String(data?.session?.access_token || '');
+      }
+
       async function saveCloudReminder(event, cloudEvent) {
         if (!cloudEvent?.id || !window.supabase) return { saved: false, skipped: true };
-        const { data, error } = await window.supabase.rpc('replace_event_reminder', {
-          p_event_id: String(cloudEvent.id),
-          p_event_version: String(event.reminderVersion || newReminderVersion()),
-          p_event_title: event.title,
-          p_event_date: event.date,
-          p_event_time: event.time || null,
-          p_event_timezone: 'Australia/Adelaide',
-          p_event_location: event.location || null,
-          p_minutes: Number(event.reminderMinutes),
-          p_email: event.reminderEmail || reminderEmailAddress,
-          p_enabled: Boolean(event.reminderEnabled),
+        const token = await reminderSessionToken();
+        if (!token) return { saved: false, skipped: true, authRequired: true };
+        const response = await fetch('/api/calendar-reminders', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'replace', data: {
+            p_event_id: String(cloudEvent.id),
+            p_event_version: String(event.reminderVersion || newReminderVersion()),
+            p_event_title: event.title,
+            p_event_date: event.date,
+            p_event_time: event.time || null,
+            p_event_timezone: 'Australia/Adelaide',
+            p_event_location: event.location || null,
+            p_minutes: Number(event.reminderMinutes),
+            p_email: event.reminderEmail || reminderEmailAddress,
+            p_enabled: Boolean(event.reminderEnabled),
+          } }),
         });
-        if (error) {
-          if (/authenticated owner|server owner|required|permission|JWT/i.test(error.message || '')) {
-            return { saved: false, skipped: true, authRequired: true };
-          }
-          throw error;
-        }
-        return { saved: Boolean(data), skipped: !data };
+        const result = await response.json().catch(() => ({}));
+        if (response.status === 401) return { saved: false, skipped: true, authRequired: true };
+        if (!response.ok) throw new Error(result.error || 'Reminder save failed');
+        return { saved: Boolean(result.data), skipped: !result.data };
       }
 
       async function deleteCloudReminders(event) {
         if (!event?.id || !window.supabase) return { skipped: true };
-        const { data, error } = await window.supabase.rpc('cancel_event_reminders', {
-          p_event_id: String(event.id),
+        const token = await reminderSessionToken();
+        if (!token) return { skipped: true, authRequired: true };
+        const response = await fetch('/api/calendar-reminders', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'cancel', eventId: String(event.id) }),
         });
-        if (error) {
-          if (/authenticated owner|server owner|required|permission|JWT/i.test(error.message || '')) {
-            return { skipped: true, authRequired: true };
-          }
-          throw error;
-        }
-        return { cancelled: true, count: data };
+        const result = await response.json().catch(() => ({}));
+        if (response.status === 401) return { skipped: true, authRequired: true };
+        if (!response.ok) throw new Error(result.error || 'Reminder cancellation failed');
+        return { cancelled: true, count: result.data };
       }
 
       function getSourceLabel(event) {
