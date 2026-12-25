@@ -70,9 +70,11 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="runtime-config.js"></script>
     <script src="assets/common.js"></script>
+    <script src="assets/crm-auth.js"></script>
 
     <!-- START: Notes cloud script -->
-    <script>
+    <script type="module">
+      import { parseChecklist as parseModel, mergeChecklistAppends, appendTitle, removalTitle } from './assets/checklist-model.js';
       const noteCategories = [
         { id: 'homework', name: 'Homework', icon: '📚', hint: 'School tasks, study ideas, and things to remember.' },
         { id: 'guitar', name: 'Guitar', icon: '🎸', hint: 'Riffs, chords, practice plans, and reminders.' },
@@ -92,9 +94,9 @@
       const categoryTitle = document.getElementById('categoryTitle');
       const categoryEyebrow = document.getElementById('categoryEyebrow');
       const categoryHint = document.getElementById('categoryHint');
-      const notesCachePrefix = 'myles-crm-notes-cache-';
+      const notesCachePrefix = window.CrmAuth.cacheKey('notes-');
       let currentTab = 'homework';
-      let currentModel = { version: 1, day: '', items: [] };
+      let currentModel = { version: 1, day: '', items: [], handledAppendIds: [] };
       let isDirty = false;
       let isLoaded = false;
       let loadSequence = 0;
@@ -106,15 +108,8 @@
         const parts = Object.fromEntries(new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Adelaide', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()).map(function(part) { return [part.type, part.value]; }));
         return parts.year + '-' + parts.month + '-' + parts.day;
       }
-      function newChecklist() { return { version: 1, day: dateKey(), items: [] }; }
-      function parseChecklist(content) {
-        content = content || '';
-        try {
-          const parsed = JSON.parse(content);
-          if (parsed && Array.isArray(parsed.items)) return { version: 1, day: parsed.day || dateKey(), items: parsed.items.map(function(item) { return { id: item.id || crypto.randomUUID(), text: String(item.text || '').trim(), done: Boolean(item.done) }; }).filter(function(item) { return item.text; }) };
-        } catch (error) { /* Convert older plain-text notes below. */ }
-        return { version: 1, day: dateKey(), items: content.split(String.fromCharCode(10)).map(function(line) { return line.replace(/^\s*(?:•|-|\*)\s*/, '').trim(); }).filter(Boolean).map(function(text) { return { id: crypto.randomUUID(), text: text, done: false }; }) };
-      }
+      function newChecklist() { return { version: 1, day: dateKey(), items: [], handledAppendIds: [] }; }
+      function parseChecklist(content) { return parseModel(content, dateKey()); }
       function resetIfNewDay(model) { const today = dateKey(); if (model.day === today) return false; model.day = today; model.items.forEach(function(item) { item.done = false; }); return true; }
       function cacheChecklist(tab, model) { localStorage.setItem(notesCachePrefix + tab, JSON.stringify(model)); }
       function loadCachedChecklist(tab) { return parseChecklist(localStorage.getItem(notesCachePrefix + tab) || ''); }
@@ -139,7 +134,25 @@
           const text = document.createElement('span'); text.className = 'checklist-item-text'; text.textContent = item.text;
           main.append(checkbox, text);
           const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'checklist-delete'; remove.textContent = 'Remove'; remove.setAttribute('aria-label', 'Remove ' + item.text);
-          remove.addEventListener('click', async function(event) { event.preventDefault(); event.stopPropagation(); if (!isLoaded) return; currentModel.items = currentModel.items.filter(function(candidate) { return candidate.id !== item.id; }); renderChecklist(); await persistChecklist(); });
+          remove.addEventListener('click', async function(event) {
+            event.preventDefault(); event.stopPropagation(); if (!isLoaded) return;
+            const tab = currentTab;
+            const model = currentModel;
+            if (String(item.id).startsWith('buddy:')) {
+              if (!window.supabase) { setStatus('Connect to the cloud to remove a Buddy note safely.'); return; }
+              remove.disabled = true;
+              try {
+                const result = await window.supabase.from('notes').insert([{ id: crypto.randomUUID(), owner_id: window.CRM_OWNER_UID, title: removalTitle(tab), body: String(item.id).slice(6) }]);
+                if (result.error) throw result.error;
+              } catch (error) {
+                remove.disabled = false;
+                if (tab === currentTab && model === currentModel) setStatus('Could not remove this Buddy note safely. Please retry when connected.');
+                return;
+              }
+              if (tab !== currentTab || model !== currentModel) return;
+            }
+            currentModel.items = currentModel.items.filter(function(candidate) { return candidate.id !== item.id; }); isDirty = true; renderChecklist(); await persistChecklist();
+          });
           row.append(main, remove); checklist.appendChild(row);
         });
       }
@@ -147,7 +160,7 @@
         saveNotesButton.disabled = true; setStatus('Saving checklist…');
         try {
           if (!window.supabase) throw new Error('Cloud is not available.');
-          const result = await window.supabase.from('notes').insert([{ category: tab, content: JSON.stringify(snapshot), created_by: 'Myles' }]);
+          const result = await window.supabase.from('notes').insert([{ owner_id: window.CRM_OWNER_UID, title: tab, body: JSON.stringify(snapshot) }]);
           if (result.error) throw result.error;
           if (localStorage.getItem(dirtyKey(tab)) === JSON.stringify(snapshot)) localStorage.removeItem(dirtyKey(tab));
           if (tab === currentTab) { isDirty = false; setStatus(snapshot.items.filter(function(item) { return !item.done; }).length + ' task(s) still to do. Saved to cloud.'); }
@@ -170,21 +183,41 @@
         saveNotesButton.disabled = true;
         const category = getCategory(tab); categoryEyebrow.textContent = category.name; categoryTitle.textContent = category.name + ' Checklist'; categoryHint.textContent = category.hint; renderTabs(); setStatus('Loading checklist…');
         let model = loadCachedChecklist(tab);
+        let appended = 0;
         const localDirty = Boolean(localStorage.getItem(dirtyKey(tab)));
-        if (window.supabase && !localDirty) {
-          const result = await window.supabase.from('notes').select('*').eq('category', tab).is('deleted_at', null).order('created_at', { ascending: true });
-          if (requestId !== loadSequence) return;
-          if (!result.error && result.data.length) model = parseChecklist(result.data[result.data.length - 1].content); else if (result.error) console.warn('Could not load cloud checklist', result.error);
+        if (window.supabase) {
+          try {
+            // Keep dirty local work, but always merge durable Buddy append/removal events.
+            if (!localDirty) {
+              const snapshot = await window.supabase.from('notes').select('id, owner_id, title, body, created_at').eq('owner_id', window.CRM_OWNER_UID).eq('title', tab).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1);
+              if (snapshot.error) throw snapshot.error;
+              if (snapshot.data.length) model = parseChecklist(snapshot.data[0].body);
+            }
+            const events = [];
+            for (let from = 0; ; from += 1000) {
+              const page = await window.supabase.from('notes').select('id, owner_id, title, body, created_at').eq('owner_id', window.CRM_OWNER_UID).in('title', [appendTitle(tab), removalTitle(tab)]).order('created_at', { ascending: true }).order('id', { ascending: true }).range(from, from + 999);
+              if (requestId !== loadSequence) return;
+              if (page.error) throw page.error;
+              events.push(...page.data);
+              if (page.data.length < 1000) break;
+            }
+            const merged = mergeChecklistAppends(model, events, tab); model = merged.model; appended = merged.added;
+          } catch (error) { console.warn('Could not load cloud checklist', error); }
         }
         if (requestId !== loadSequence) return;
-        const reset = resetIfNewDay(model); currentModel = model; cacheChecklist(tab, model); renderChecklist(); isDirty = reset; isLoaded = true; addChecklistForm.querySelector('input').disabled = false; addChecklistForm.querySelector('button').disabled = false; saveNotesButton.disabled = false;
+        const reset = resetIfNewDay(model); currentModel = model; cacheChecklist(tab, model); renderChecklist(); isDirty = reset || appended > 0; isLoaded = true; addChecklistForm.querySelector('input').disabled = false; addChecklistForm.querySelector('button').disabled = false; saveNotesButton.disabled = false;
         setStatus(model.items.filter(function(item) { return !item.done; }).length + ' task(s) still to do.' + (reset ? ' Ticks reset for today.' : (localDirty ? ' Local changes waiting to sync.' : '')));
-        if ((reset || localDirty) && window.supabase) await persistChecklist();
+        if ((reset || localDirty || appended > 0) && window.supabase) await persistChecklist();
       }
       async function switchCategory(tab) { if (tab === currentTab) return; if (isDirty) await persistChecklist(); loadSequence += 1; currentTab = tab; await loadCloud(currentTab); }
       addChecklistForm.addEventListener('submit', async function(event) { event.preventDefault(); if (!isLoaded) return; const text = newChecklistItem.value.trim(); if (!text) return; currentModel.items.push({ id: crypto.randomUUID(), text: text, done: false }); newChecklistItem.value = ''; isDirty = true; renderChecklist(); await persistChecklist(); newChecklistItem.focus(); });
       saveNotesButton.addEventListener('click', persistChecklist);
-      renderTabs(); currentModel = newChecklist(); loadCloud(currentTab);
+      window.CrmAuth.requireOwner().then((user) => {
+        if (!user) return;
+        renderTabs();
+        currentModel = newChecklist();
+        return loadCloud(currentTab);
+      });
       window.setInterval(async function() { if (!isLoaded) return; if (resetIfNewDay(currentModel)) { renderChecklist(); isDirty = true; await persistChecklist(); } }, 60000);
     </script>
     <!-- END: Notes cloud script -->

@@ -1,5 +1,6 @@
 -- CRM calendar reminder jobs. Run this migration in Supabase before enabling the new UI.
 -- Reminder delivery is authoritative in this table; calendar metadata is only display state.
+begin;
 create table if not exists public.event_reminders (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid,
@@ -68,6 +69,21 @@ set event_version = coalesce(event_version, id::text),
 update public.event_reminders
 set event_at = (event_date::text || ' ' || coalesce(nullif(event_time, ''), '06:30'))::timestamp at time zone event_timezone
 where event_at is null;
+-- Backfill legacy reminder ownership from the already owner-scoped event row.
+update public.event_reminders reminder
+set owner_id = event.owner_id
+from public.events event
+where reminder.owner_id is null
+  and reminder.event_id = event.id::text
+  and event.deleted_at is null;
+-- Do not deliver legacy reminders whose event was deleted or no longer exists.
+update public.event_reminders reminder
+set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled because the event is missing or deleted'
+where reminder.status in ('pending', 'processing')
+  and not exists (
+    select 1 from public.events event
+    where event.id::text = reminder.event_id and event.deleted_at is null
+  );
 update public.event_reminders set created_at = coalesce(created_at, now());
 update public.event_reminders
 set due_at = event_at - make_interval(mins => reminder_minutes)
@@ -147,6 +163,10 @@ begin
     raise exception 'Authenticated owner or server owner is required';
   end if;
   if p_event_id is null or length(trim(p_event_id)) = 0 or length(p_event_id) > 200 then raise exception 'Event id is invalid'; end if;
+  if not exists (
+    select 1 from public.events
+    where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null
+  ) then raise exception 'Event is not owned by the authenticated CRM owner'; end if;
   if p_event_version is null or length(trim(p_event_version)) = 0 or length(p_event_version) > 200 then raise exception 'Event version is invalid'; end if;
   if p_event_title is null or length(trim(p_event_title)) = 0 or length(p_event_title) > 500 then raise exception 'Event title is invalid'; end if;
   if p_event_date is null then raise exception 'Event date is required'; end if;
@@ -167,7 +187,7 @@ begin
 
   update public.event_reminders
   set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Superseded by a newer event version'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
+  where event_id = p_event_id and (owner_id = v_owner_id or owner_id is null) and status in ('pending', 'processing');
 
   if not p_enabled then return; end if;
 
@@ -210,9 +230,13 @@ begin
   else
     raise exception 'Authenticated owner or server owner is required';
   end if;
+  if not exists (
+    select 1 from public.events
+    where id::text = trim(p_event_id) and owner_id = v_owner_id and deleted_at is null
+  ) then raise exception 'Event is not owned by the authenticated CRM owner'; end if;
   update public.event_reminders
   set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled with event'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
+  where event_id = p_event_id and (owner_id = v_owner_id or owner_id is null) and status in ('pending', 'processing');
   get diagnostics v_count = row_count;
   return v_count;
 end;
@@ -287,12 +311,14 @@ revoke all on function public.replace_event_reminder(text,text,text,date,text,te
 revoke all on function public.cancel_event_reminders(text,uuid) from public, anon, authenticated;
 revoke all on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) from public, anon, authenticated;
 revoke all on function public.complete_event_reminder(uuid,text,boolean,text,text) from public, anon, authenticated;
-grant execute on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) to authenticated, service_role;
-grant execute on function public.cancel_event_reminders(text,uuid) to authenticated, service_role;
+grant execute on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) to service_role;
+grant execute on function public.cancel_event_reminders(text,uuid) to service_role;
 grant execute on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) to service_role;
 grant execute on function public.complete_event_reminder(uuid,text,boolean,text,text) to service_role;
 
 alter table public.event_reminders enable row level security;
 drop policy if exists "Anyone can add event reminders" on public.event_reminders;
+drop policy if exists "Reminder RPC owns inserts" on public.event_reminders;
 create policy "Reminder RPC owns inserts" on public.event_reminders for insert to authenticated with check (false);
 -- Service role performs claims and delivery updates; the browser uses the two RPCs above.
+commit;

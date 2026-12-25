@@ -144,6 +144,7 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="runtime-config.js"></script>
     <script src="assets/common.js"></script>
+    <script src="assets/crm-auth.js"></script>
 
     <!-- START: Calendar cloud script -->
     <script>
@@ -176,11 +177,11 @@
       const nextMonthButton = document.getElementById('nextMonth');
       const todayButton = document.getElementById('todayButton');
 
-      const localStorageKey = 'myles-crm-calendar-events';
-      const calendarFeedsKey = 'myles-crm-calendar-feeds';
-      const localContactsKey = 'myles-crm-contacts';
-      const cloudEventsCacheKey = 'myles-crm-cloud-calendar-cache';
-      const cloudContactsCacheKey = 'myles-crm-cloud-contacts-cache';
+      const localStorageKey = window.CrmAuth.cacheKey('calendar-events');
+      const calendarFeedsKey = window.CrmAuth.cacheKey('calendar-feeds');
+      const localContactsKey = window.CrmAuth.cacheKey('contacts');
+      const cloudEventsCacheKey = window.CrmAuth.cacheKey('cloud-calendar');
+      const cloudContactsCacheKey = window.CrmAuth.cacheKey('cloud-contacts');
       const importRefreshHour = 5;
       const reminderEmailAddress = 'tacotrumpet001@gmail.com';
       const dateFormatter = new Intl.DateTimeFormat('en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -670,9 +671,15 @@
         return new Date(eventDateTime.getTime() - minutesBefore * 60 * 1000).toISOString();
       }
 
+      async function reminderSessionToken() {
+        if (!window.supabase?.auth) return '';
+        const { data, error } = await window.supabase.auth.getSession();
+        return error ? '' : String(data?.session?.access_token || '');
+      }
+
       async function saveCloudReminder(event, cloudEvent) {
-        if (!cloudEvent?.id) return { saved: false, skipped: true };
-        const token = localStorage.getItem('crm_admin_passcode') || '';
+        if (!cloudEvent?.id || !window.supabase) return { saved: false, skipped: true };
+        const token = await reminderSessionToken();
         if (!token) return { saved: false, skipped: true, authRequired: true };
         const response = await fetch('/api/calendar-reminders', {
           method: 'POST',
@@ -690,23 +697,23 @@
             p_enabled: Boolean(event.reminderEnabled),
           } }),
         });
-        if (response.status === 401) return { saved: false, skipped: true, authRequired: true };
         const result = await response.json().catch(() => ({}));
+        if (response.status === 401) return { saved: false, skipped: true, authRequired: true };
         if (!response.ok) throw new Error(result.error || 'Reminder save failed');
         return { saved: Boolean(result.data), skipped: !result.data };
       }
 
       async function deleteCloudReminders(event) {
-        if (!event?.id) return { skipped: true };
-        const token = localStorage.getItem('crm_admin_passcode') || '';
+        if (!event?.id || !window.supabase) return { skipped: true };
+        const token = await reminderSessionToken();
         if (!token) return { skipped: true, authRequired: true };
         const response = await fetch('/api/calendar-reminders', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'cancel', eventId: String(event.id) }),
         });
-        if (response.status === 401) return { skipped: true, authRequired: true };
         const result = await response.json().catch(() => ({}));
+        if (response.status === 401) return { skipped: true, authRequired: true };
         if (!response.ok) throw new Error(result.error || 'Reminder cancellation failed');
         return { cancelled: true, count: result.data };
       }
@@ -746,8 +753,9 @@
 
         try {
           if (event.source === 'cloud') {
+            const reminderCancellation = await deleteCloudReminders(event);
+            if (reminderCancellation.authRequired) throw new Error('Sign in again before deleting an event with a reminder.');
             await deleteCloudEvent(event);
-            await deleteCloudReminders(event);
             saveLocalEvents(loadLocalEvents().filter((savedEvent) => savedEvent.cloudEventId !== String(event.id)));
           }
           if (event.source === 'local') deleteLocalEvent(event);
@@ -1121,10 +1129,12 @@
         if (editingEventSource === 'cloud') {
           const cloudEvent = await updateCloudEvent(editingEventId, eventDraft);
           let reminderResult = { saved: false, skipped: true };
+          let reminderError = null;
           try {
             reminderResult = await saveCloudReminder(eventDraft, cloudEvent);
-          } catch (reminderError) {
-            console.warn('Could not save updated reminder row', reminderError);
+          } catch (error) {
+            reminderError = error;
+            console.warn('Could not save updated reminder row', error);
           }
           upsertLocalEvent({
             ...eventDraft,
@@ -1132,7 +1142,8 @@
             cloudEventId: String(cloudEvent.id),
             isCloudMeta: true,
           });
-          if (reminderResult.authRequired) return 'Changes saved to cloud. Save the Admin passcode to enable email reminders.';
+          if (reminderResult.authRequired) return 'Changes saved to cloud. Sign in again to enable email reminders.';
+          if (reminderError) return 'Event changes saved to Supabase, but the reminder was not saved. Save again to retry.';
           return reminderResult.saved ? 'Changes saved to cloud. Email reminder is queued.' : 'Changes saved to cloud.';
         }
 
@@ -1154,10 +1165,12 @@
           } else {
             const cloudEvent = await saveCloudEvent(eventDraft);
             let reminderResult = { saved: false, skipped: true };
+            let reminderError = null;
             try {
               reminderResult = await saveCloudReminder(eventDraft, cloudEvent);
-            } catch (reminderError) {
-              console.warn('Could not save reminder row', reminderError);
+            } catch (error) {
+              reminderError = error;
+              console.warn('Could not save reminder row', error);
             }
             localEvents.push({
               ...eventDraft,
@@ -1167,7 +1180,9 @@
             });
             saveLocalEvents(localEvents);
             if (eventDraft.reminderEnabled && reminderResult.authRequired) {
-              eventSaveStatus.textContent = 'Saved to Supabase. Save the Admin passcode to enable email reminders.';
+              eventSaveStatus.textContent = 'Saved to Supabase. Sign in again to enable email reminders.';
+            } else if (eventDraft.reminderEnabled && reminderError) {
+              eventSaveStatus.textContent = 'Saved to Supabase, but the reminder was not saved. Save the event again to retry.';
             } else if (eventDraft.reminderEnabled && reminderResult.saved) {
               eventSaveStatus.textContent = 'Saved to Supabase. Email reminder is queued.';
             } else if (eventDraft.reminderEnabled) {
@@ -1289,10 +1304,13 @@
         renderContactOptions();
       }
 
-      eventDate.value = selectedDate;
-      eventEndDate.value = selectedDate;
-      renderCalendarFeeds();
-      refreshContacts().then(() => refreshEvents()).then(scheduleNextDailyImportRefresh);
+      window.CrmAuth.requireOwner().then((user) => {
+        if (!user) return;
+        eventDate.value = selectedDate;
+        eventEndDate.value = selectedDate;
+        renderCalendarFeeds();
+        return refreshContacts().then(() => refreshEvents()).then(scheduleNextDailyImportRefresh);
+      });
     </script>
     <!-- END: Calendar cloud script -->
   </body>
