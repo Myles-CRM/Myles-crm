@@ -1,4 +1,4 @@
-const CACHE_NAME = 'myles-crm-offline-v7';
+const CACHE_NAME = 'myles-crm-offline-v8';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -23,7 +23,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys.filter((key) => key.startsWith('myles-crm-offline-') && key !== CACHE_NAME).map((key) => caches.delete(key))
       ))
       .then(() => self.clients.claim())
   );
@@ -33,19 +33,27 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const request = event.request;
-  if (new URL(request.url).pathname.endsWith('/runtime-config.js')) {
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.netlify/functions/') || request.headers.has('authorization')) return;
+  if (url.pathname.endsWith('/runtime-config.js')) {
     event.respondWith(fetch(new Request(request, { cache: 'no-store' })));
     return;
   }
 
   const acceptsHtml = request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html');
 
+  const isCoreAsset = CORE_ASSETS.some((asset) => new URL(asset, self.registration.scope).href === url.href);
+  if (!isCoreAsset) return;
+
   if (acceptsHtml) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (response.ok) {
+            const copy = response.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
+          }
           return response;
         })
         .catch(async () => {
