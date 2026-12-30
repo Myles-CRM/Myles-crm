@@ -1,4 +1,4 @@
-const CACHE_NAME = 'myles-crm-offline-v7';
+const CACHE_NAME = 'myles-crm-offline-v8';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -33,6 +33,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const request = event.request;
+  if (new URL(request.url).origin !== self.location.origin || new URL(request.url).pathname.startsWith("/api/")) return;
   if (new URL(request.url).pathname.endsWith('/runtime-config.js')) {
     event.respondWith(fetch(new Request(request, { cache: 'no-store' })));
     return;

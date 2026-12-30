@@ -20,10 +20,15 @@
       </nav>
     </header>
 
-    <main class="home-dashboard-page">
+    <main hidden class="home-dashboard-page">
       <section class="card hero-card dashboard-hero">
         <p class="eyebrow">Today</p>
         <h2 id="todayTitle">Your CRM summary</h2>
+        <div class="quick-links">
+          <a href="calendar.html#eventTitle">+ Event</a>
+          <a href="contacts.html#contactEditor">+ Contact</a>
+          <a href="notes.html#noteTitle">+ Note</a>
+        </div>
         <p id="dashboardStatus">Loading your events, contacts, and homework notes…</p>
       </section>
 
@@ -80,6 +85,7 @@
 
     <!-- START: Home dashboard script -->
     <script>
+      startCRM((storage) => {
       const todayTitle = document.getElementById('todayTitle');
       const dashboardStatus = document.getElementById('dashboardStatus');
       const todayEvents = document.getElementById('todayEvents');
@@ -204,7 +210,7 @@
 
       function readJson(key, fallback = []) {
         try {
-          return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
+          return JSON.parse(storage.getItem(key) || JSON.stringify(fallback));
         } catch (error) {
           console.warn(`Could not read ${key}`, error);
           return fallback;
@@ -240,7 +246,7 @@
           return loadCachedCloudEvents();
         }
         const cloudEvents = (data || []).filter((event) => event.date).map((event) => normaliseEvent(event, 'cloud'));
-        localStorage.setItem(cloudEventsCacheKey, JSON.stringify(cloudEvents));
+        storage.setItem(cloudEventsCacheKey, JSON.stringify(cloudEvents));
         return cloudEvents;
       }
 
@@ -336,24 +342,23 @@
           return loadCachedCloudContacts();
         }
         const contacts = (data || []).map((contact) => normaliseContact(contact, 'cloud'));
-        localStorage.setItem(cloudContactsCacheKey, JSON.stringify(contacts));
+        storage.setItem(cloudContactsCacheKey, JSON.stringify(contacts));
         return contacts;
       }
 
       async function loadHomeworkNotes() {
-        if (!window.supabase) return localStorage.getItem(homeworkCacheKey) || '';
+        if (!window.supabase) return storage.getItem(homeworkCacheKey) || '';
         const { data, error } = await window.supabase
           .from('notes')
           .select('*')
-          .eq('category', 'homework')
-          .is('deleted_at', null)
-          .order('created_at', { ascending: true });
+          .eq('title', 'Checklist: homework')
+          .order('created_at', { ascending: false }).limit(1);
         if (error) {
           console.warn('Could not load homework notes', error);
-          return localStorage.getItem(homeworkCacheKey) || '';
+          return storage.getItem(homeworkCacheKey) || '';
         }
-        const latest = data.length ? data[data.length - 1].content : '';
-        localStorage.setItem(homeworkCacheKey, latest);
+        const latest = data.length ? data[0].body : '';
+        storage.setItem(homeworkCacheKey, latest);
         return latest;
       }
 
@@ -442,6 +447,7 @@
       }
 
       loadDashboard();
+      });
     </script>
     <!-- END: Home dashboard script -->
   </body>

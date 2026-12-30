@@ -20,7 +20,7 @@
       </nav>
     </header>
 
-    <main class="contacts-page">
+    <main hidden class="contacts-page">
       <section class="contacts-shell card" aria-label="Contacts app">
         <aside class="contacts-sidebar">
           <div class="contacts-toolbar">
@@ -110,7 +110,7 @@
     </main>
 
     <footer>
-      <small>Cloud data via Supabase. Contacts also save locally if cloud saving is not available.</small>
+      <small>New contacts sync to Supabase.</small>
     </footer>
 
     <!-- START: Supabase config (set your values) -->
@@ -126,6 +126,7 @@
 
     <!-- START: Contacts cloud script -->
     <script>
+      startCRM((storage) => {
       const contactForm = document.getElementById('contactForm');
       const addContactButton = document.getElementById('addContactButton');
       const contactEditor = document.getElementById('contactEditor');
@@ -284,7 +285,7 @@
 
       function loadLocalContacts() {
         try {
-          return JSON.parse(localStorage.getItem(localContactsKey) || '[]').map((contact) => normaliseContact(contact, 'local'));
+          return JSON.parse(storage.getItem(localContactsKey) || '[]').map((contact) => normaliseContact(contact, 'local'));
         } catch (error) {
           console.warn('Could not read local contacts', error);
           return [];
@@ -292,12 +293,12 @@
       }
 
       function saveLocalContacts(localContacts) {
-        localStorage.setItem(localContactsKey, JSON.stringify(localContacts));
+        storage.setItem(localContactsKey, JSON.stringify(localContacts));
       }
 
       function loadCachedCloudContacts() {
         try {
-          return JSON.parse(localStorage.getItem(cloudContactsCacheKey) || '[]').map((contact) => normaliseContact(contact, 'cloud'));
+          return JSON.parse(storage.getItem(cloudContactsCacheKey) || '[]').map((contact) => normaliseContact(contact, 'cloud'));
         } catch (error) {
           console.warn('Could not read cached cloud contacts', error);
           return [];
@@ -305,7 +306,7 @@
       }
 
       function saveCachedCloudContacts(cloudContacts) {
-        localStorage.setItem(cloudContactsCacheKey, JSON.stringify(cloudContacts));
+        storage.setItem(cloudContactsCacheKey, JSON.stringify(cloudContacts));
       }
 
       async function loadCloudContacts() {
@@ -665,24 +666,9 @@
             formStatus.textContent = 'Saved to cloud.';
           }
         } catch (error) {
-          if (editingContactId) {
-            console.warn('Could not update cloud contact', error);
-            if (editingContactSource === 'cloud') {
-              saveCachedCloudContacts(loadCachedCloudContacts().map((savedContact) =>
-                String(savedContact.id) === String(editingContactId) ? normaliseContact({ ...contact, id: editingContactId }, 'cloud') : savedContact
-              ));
-            } else {
-              updateLocalContact(editingContactId, contact);
-            }
-            selectedContactId = editingContactId;
-            formStatus.textContent = 'Saved on this device. Cloud saving was not available.';
-          } else {
-            const localContacts = loadLocalContacts();
-            localContacts.push(contact);
-            saveLocalContacts(localContacts);
-            selectedContactId = contact.id;
-            formStatus.textContent = 'Saved on this device.';
-          }
+          formStatus.textContent = 'Save failed. Check your connection and try again.';
+          addContactButton.disabled = false;
+          return;
         }
 
         resetContactEditor();
@@ -720,6 +706,7 @@
       search.addEventListener('input', renderContactList);
       resetContactEditor();
       refreshContacts();
+      });
     </script>
     <!-- END: Contacts cloud script -->
   </body>
