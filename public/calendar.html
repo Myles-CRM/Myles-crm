@@ -20,7 +20,7 @@
       </nav>
     </header>
 
-    <main class="calendar-page">
+    <main hidden class="calendar-page">
       <section class="calendar-shell card">
         <div class="calendar-toolbar">
           <div>
@@ -97,7 +97,7 @@
                   <button id="cancelEventEdit" type="button" class="secondary-button hidden">Cancel</button>
                 </div>
               </div>
-              <p id="eventSaveStatus" class="hint">Events save to Supabase when cloud saving is available, with this device as a backup.</p>
+              <p role="status" id="eventSaveStatus" class="hint">Enter a title and start date.</p>
             </div>
           </aside>
         </div>
@@ -131,7 +131,7 @@
     </main>
 
     <footer>
-      <small>Cloud data via Supabase. Local quick-add events stay on this device.</small>
+      <small>Title, date, time and location sync to Supabase. Repeat settings, end dates and linked contacts stay on this device.</small>
     </footer>
 
     <!-- START: Supabase config (set your values) -->
@@ -147,6 +147,7 @@
 
     <!-- START: Calendar cloud script -->
     <script>
+      startCRM((storage) => {
       const monthTitle = document.getElementById('monthTitle');
       const monthGrid = document.getElementById('monthGrid');
       const monthAgenda = document.getElementById('monthAgenda');
@@ -272,7 +273,7 @@
 
       function loadLocalEvents() {
         try {
-          return JSON.parse(localStorage.getItem(localStorageKey) || '[]').map((event) => normaliseEvent(event, 'local'));
+          return JSON.parse(storage.getItem(localStorageKey) || '[]').map((event) => normaliseEvent(event, 'local'));
         } catch (error) {
           console.warn('Could not read local calendar events', error);
           return [];
@@ -280,7 +281,7 @@
       }
 
       function saveLocalEvents(localEvents) {
-        localStorage.setItem(localStorageKey, JSON.stringify(localEvents));
+        storage.setItem(localStorageKey, JSON.stringify(localEvents));
       }
 
       function normaliseContact(contact, source) {
@@ -300,7 +301,7 @@
 
       function loadLocalContacts() {
         try {
-          return JSON.parse(localStorage.getItem(localContactsKey) || '[]').map((contact) => normaliseContact(contact, 'local'));
+          return JSON.parse(storage.getItem(localContactsKey) || '[]').map((contact) => normaliseContact(contact, 'local'));
         } catch (error) {
           console.warn('Could not read local contacts', error);
           return [];
@@ -309,7 +310,7 @@
 
       function loadCachedCloudContacts() {
         try {
-          return JSON.parse(localStorage.getItem(cloudContactsCacheKey) || '[]').map((contact) => normaliseContact(contact, 'cloud'));
+          return JSON.parse(storage.getItem(cloudContactsCacheKey) || '[]').map((contact) => normaliseContact(contact, 'cloud'));
         } catch (error) {
           console.warn('Could not read cached cloud contacts', error);
           return [];
@@ -317,7 +318,7 @@
       }
 
       function saveCachedCloudContacts(cloudContacts) {
-        localStorage.setItem(cloudContactsCacheKey, JSON.stringify(cloudContacts));
+        storage.setItem(cloudContactsCacheKey, JSON.stringify(cloudContacts));
       }
 
       async function loadCloudContacts() {
@@ -371,7 +372,7 @@
 
       function loadCalendarFeeds() {
         try {
-          return JSON.parse(localStorage.getItem(calendarFeedsKey) || '[]');
+          return JSON.parse(storage.getItem(calendarFeedsKey) || '[]');
         } catch (error) {
           console.warn('Could not read imported calendars', error);
           return [];
@@ -379,7 +380,7 @@
       }
 
       function saveCalendarFeeds(feeds) {
-        localStorage.setItem(calendarFeedsKey, JSON.stringify(feeds));
+        storage.setItem(calendarFeedsKey, JSON.stringify(feeds));
       }
 
       function loadImportedEvents() {
@@ -576,7 +577,7 @@
 
       function loadCachedCloudEvents() {
         try {
-          return JSON.parse(localStorage.getItem(cloudEventsCacheKey) || '[]').map((event) => normaliseEvent(event, 'cloud'));
+          return JSON.parse(storage.getItem(cloudEventsCacheKey) || '[]').map((event) => normaliseEvent(event, 'cloud'));
         } catch (error) {
           console.warn('Could not read cached cloud calendar events', error);
           return [];
@@ -584,7 +585,7 @@
       }
 
       function saveCachedCloudEvents(cloudEvents) {
-        localStorage.setItem(cloudEventsCacheKey, JSON.stringify(cloudEvents));
+        storage.setItem(cloudEventsCacheKey, JSON.stringify(cloudEvents));
       }
 
       async function loadCloudEvents() {
@@ -1142,7 +1143,11 @@
 
       addEventButton.addEventListener('click', async () => {
         const eventDraft = collectEventDraft(editingEventId || `local-${Date.now()}`);
-        if (!eventDraft.title || !eventDraft.date) return;
+        if (!eventDraft.title || !eventDraft.date) {
+          eventSaveStatus.textContent = 'Enter an event title and start date.';
+          (!eventDraft.title ? eventTitle : eventDate).focus();
+          return;
+        }
 
         addEventButton.disabled = true;
         eventSaveStatus.textContent = editingEventId ? 'Saving changes…' : 'Saving event…';
@@ -1178,14 +1183,9 @@
           }
         } catch (error) {
           console.warn('Could not save event to Supabase', error);
-          if (editingEventId) {
-            upsertLocalEvent({ ...eventDraft, id: editingEventId });
-            eventSaveStatus.textContent = 'Changes saved on this device. Cloud saving was not available.';
-          } else {
-            localEvents.push(eventDraft);
-            saveLocalEvents(localEvents);
-            eventSaveStatus.textContent = 'Saved on this device. Supabase saving was not available.';
-          }
+          eventSaveStatus.textContent = 'Save failed. Check your connection and try again.';
+          addEventButton.disabled = false;
+          return;
         }
 
         selectedDate = eventDraft.date;
@@ -1293,6 +1293,7 @@
       eventEndDate.value = selectedDate;
       renderCalendarFeeds();
       refreshContacts().then(() => refreshEvents()).then(scheduleNextDailyImportRefresh);
+      });
     </script>
     <!-- END: Calendar cloud script -->
   </body>
