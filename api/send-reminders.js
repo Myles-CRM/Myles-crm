@@ -14,6 +14,6 @@ export default async function handler(req, res) {
     const result = await processDueReminders();
     return res.status(result.ok ? 200 : 503).json(result);
   } catch (error) {
-    return res.status(500).json({ ok: false, error: error.message || 'Reminder job failed' });
+    return res.status(500).json({ ok: false, error: 'Reminder job failed' });
   }
 }

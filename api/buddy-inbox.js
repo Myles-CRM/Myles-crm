@@ -1,7 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+const SUPABASE_URL =
+  process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const RESEND_WEBHOOK_SECRET = process.env.RESEND_WEBHOOK_SECRET;
@@ -26,19 +27,25 @@ function configStatus() {
 }
 
 function headerValue(headers, name) {
-  return headers[name] || headers[name.toLowerCase()] || headers[name.toUpperCase()] || '';
+  return (
+    headers[name] ||
+    headers[name.toLowerCase()] ||
+    headers[name.toUpperCase()] ||
+    ''
+  );
 }
 
 const MAX_WEBHOOK_BYTES = 2 * 1024 * 1024;
 
 function rawBody(req) {
-  const value = typeof req.rawBody === 'string'
-    ? req.rawBody
-    : Buffer.isBuffer(req.rawBody)
-      ? req.rawBody.toString('utf8')
-      : typeof req.body === 'string'
-        ? req.body
-        : null;
+  const value =
+    typeof req.rawBody === 'string'
+      ? req.rawBody
+      : Buffer.isBuffer(req.rawBody)
+        ? req.rawBody.toString('utf8')
+        : typeof req.body === 'string'
+          ? req.body
+          : null;
   if (value !== null && Buffer.byteLength(value, 'utf8') > MAX_WEBHOOK_BYTES) {
     throw new RangeError('Webhook payload too large');
   }
@@ -54,7 +61,8 @@ async function readRawBody(req) {
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_WEBHOOK_BYTES) throw new RangeError('Webhook payload too large');
+    if (size > MAX_WEBHOOK_BYTES)
+      throw new RangeError('Webhook payload too large');
     chunks.push(buffer);
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -67,13 +75,19 @@ function verifyResendWebhook(payload, headers) {
   if (!id || !timestamp || !signature || !RESEND_WEBHOOK_SECRET) return false;
 
   const timestampNumber = Number(timestamp);
-  if (!Number.isFinite(timestampNumber) || Math.abs(Date.now() / 1000 - timestampNumber) > 300) return false;
+  if (
+    !Number.isFinite(timestampNumber) ||
+    Math.abs(Date.now() / 1000 - timestampNumber) > 300
+  )
+    return false;
 
   const secretValue = RESEND_WEBHOOK_SECRET.startsWith('whsec_')
     ? RESEND_WEBHOOK_SECRET.slice('whsec_'.length)
     : RESEND_WEBHOOK_SECRET;
   const secret = Buffer.from(secretValue, 'base64');
-  const expected = createHmac('sha256', secret).update(id + '.' + timestamp + '.' + payload).digest('base64');
+  const expected = createHmac('sha256', secret)
+    .update(id + '.' + timestamp + '.' + payload)
+    .digest('base64');
   return signature.split(' ').some((candidate) => {
     const value = candidate.startsWith('v1,') ? candidate.slice(3) : '';
     const actual = Buffer.from(value);
@@ -103,7 +117,12 @@ function findData(payload = {}) {
 }
 
 function firstValue(...values) {
-  return values.find((value) => value !== undefined && value !== null && String(value).trim() !== '') || '';
+  return (
+    values.find(
+      (value) =>
+        value !== undefined && value !== null && String(value).trim() !== '',
+    ) || ''
+  );
 }
 
 function snippetFrom(...values) {
@@ -117,16 +136,21 @@ function snippetFrom(...values) {
 
 async function fetchReceivedEmail(emailId) {
   if (!RESEND_API_KEY || !emailId) return null;
-  const response = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`, {
-    headers: {
-      Accept: 'application/json',
-      Authorization: 'Bearer ' + RESEND_API_KEY,
+  const response = await fetch(
+    `https://api.resend.com/emails/receiving/${encodeURIComponent(emailId)}`,
+    {
+      headers: {
+        Accept: 'application/json',
+        Authorization: 'Bearer ' + RESEND_API_KEY,
+      },
     },
-  });
+  );
 
   if (!response.ok) {
     const message = await response.text();
-    throw new Error(`Resend receiving API returned ${response.status}: ${message}`);
+    throw new Error(
+      `Resend receiving API returned ${response.status}: ${message}`,
+    );
   }
 
   const body = await response.json();
@@ -135,10 +159,17 @@ async function fetchReceivedEmail(emailId) {
 
 function normalisePayload(payload = {}, receivedEmail = null) {
   const data = { ...findData(payload), ...(receivedEmail || {}) };
-  const toEmails = emailsFrom(data.to || data.recipients || data.rcpt_to || data.headers?.to);
+  const toEmails = emailsFrom(
+    data.to || data.recipients || data.rcpt_to || data.headers?.to,
+  );
   const ccEmails = emailsFrom(data.cc || data.headers?.cc);
   const bccEmails = emailsFrom(data.bcc || data.headers?.bcc);
-  const textBody = firstValue(data.text, data.text_body, data.plain, data.body?.text);
+  const textBody = firstValue(
+    data.text,
+    data.text_body,
+    data.plain,
+    data.body?.text,
+  );
   const htmlBody = firstValue(data.html, data.html_body, data.body?.html);
 
   return {
@@ -151,21 +182,31 @@ function normalisePayload(payload = {}, receivedEmail = null) {
     cc_emails: ccEmails,
     bcc_emails: bccEmails,
     subject: firstValue(data.subject, data.headers?.subject, '(no subject)'),
-    received_at: firstValue(data.created_at, data.received_at, payload.created_at, new Date().toISOString()),
+    received_at: firstValue(
+      data.created_at,
+      data.received_at,
+      payload.created_at,
+      new Date().toISOString(),
+    ),
     text_body: textBody || null,
     html_body: htmlBody || null,
     summary: snippetFrom(textBody, htmlBody, data.subject),
     attachment_count: asArray(data.attachments).length,
     attachments: asArray(data.attachments),
-    raw_payload: receivedEmail ? { webhook: payload, received_email: receivedEmail } : payload,
+    raw_payload: receivedEmail
+      ? { webhook: payload, received_email: receivedEmail }
+      : payload,
     status: receivedEmail ? 'ready' : 'metadata-only',
   };
 }
 
 function allowedRecipient(message) {
   if (!BUDDY_INBOX_ALLOWED_TO.length) return true;
-  const recipients = [...message.to_emails, ...message.cc_emails, ...message.bcc_emails]
-    .map((email) => email.toLowerCase());
+  const recipients = [
+    ...message.to_emails,
+    ...message.cc_emails,
+    ...message.bcc_emails,
+  ].map((email) => email.toLowerCase());
   return recipients.some((email) => BUDDY_INBOX_ALLOWED_TO.includes(email));
 }
 
@@ -173,16 +214,7 @@ export const config = { api: { bodyParser: false } };
 
 export default async function handler(req, res) {
   if (req.method === 'GET') {
-    const status = configStatus();
-    return jsonResponse(res, 200, {
-      ok: true,
-      ready: status.ready,
-      missing: status.missing,
-      allowedRecipientsConfigured: BUDDY_INBOX_ALLOWED_TO.length > 0,
-      message: status.ready
-        ? 'Buddy Inbox webhook is configured.'
-        : 'Buddy Inbox is designed but waiting for parent-approved secrets.',
-    });
+    return jsonResponse(res, 200, { ok: true, ready: configStatus().ready });
   }
 
   if (req.method !== 'POST') {
@@ -192,17 +224,32 @@ export default async function handler(req, res) {
 
   const status = configStatus();
   if (!status.ready) {
-    return jsonResponse(res, 503, { ok: false, skipped: true, reason: `Missing ${status.missing.join(', ')}` });
+    return jsonResponse(res, 503, {
+      ok: false,
+      skipped: true,
+      reason: 'Webhook unavailable',
+    });
   }
 
   let payloadText;
   try {
     payloadText = await readRawBody(req);
   } catch (error) {
-    if (error instanceof RangeError) return jsonResponse(res, 413, { ok: false, error: 'Webhook payload too large' });
-    return jsonResponse(res, 400, { ok: false, error: 'Raw webhook body unavailable' });
+    if (error instanceof RangeError)
+      return jsonResponse(res, 413, {
+        ok: false,
+        error: 'Webhook payload too large',
+      });
+    return jsonResponse(res, 400, {
+      ok: false,
+      error: 'Raw webhook body unavailable',
+    });
   }
-  if (payloadText === null) return jsonResponse(res, 400, { ok: false, error: 'Raw webhook body unavailable' });
+  if (payloadText === null)
+    return jsonResponse(res, 400, {
+      ok: false,
+      error: 'Raw webhook body unavailable',
+    });
 
   let payload;
   try {
@@ -212,32 +259,55 @@ export default async function handler(req, res) {
   }
 
   if (!verifyResendWebhook(payloadText, req.headers || {})) {
-    return jsonResponse(res, 401, { ok: false, error: 'Invalid Resend webhook signature' });
+    return jsonResponse(res, 401, {
+      ok: false,
+      error: 'Invalid Resend webhook signature',
+    });
   }
 
-  if (payload.type !== 'email.received' || !payload.data || typeof payload.data.email_id !== 'string' || !payload.data.email_id.trim()) {
-    return jsonResponse(res, 400, { ok: false, error: 'Expected email.received with data.email_id' });
+  if (
+    payload?.type !== 'email.received' ||
+    !payload.data ||
+    typeof payload.data.email_id !== 'string' ||
+    !payload.data.email_id.trim()
+  ) {
+    return jsonResponse(res, 400, {
+      ok: false,
+      error: 'Expected email.received with data.email_id',
+    });
   }
 
   let message = normalisePayload(payload);
   if (!allowedRecipient(message)) {
-    return jsonResponse(res, 202, { ok: true, skipped: true, reason: 'Recipient not allowed for Buddy Inbox' });
+    return jsonResponse(res, 202, {
+      ok: true,
+      skipped: true,
+      reason: 'Recipient not allowed for Buddy Inbox',
+    });
   }
   if (message.email_id) {
     try {
       const receivedEmail = await fetchReceivedEmail(message.email_id);
       message = normalisePayload(payload, receivedEmail);
     } catch (error) {
-      console.error('Resend receiving API fetch failed', error);
-      return jsonResponse(res, 502, { ok: false, error: 'Could not fetch received email body' });
+      return jsonResponse(res, 502, {
+        ok: false,
+        error: 'Could not fetch received email body',
+      });
     }
   }
 
   if (!allowedRecipient(message)) {
-    return jsonResponse(res, 202, { ok: true, skipped: true, reason: 'Recipient not allowed for Buddy Inbox' });
+    return jsonResponse(res, 202, {
+      ok: true,
+      skipped: true,
+      reason: 'Recipient not allowed for Buddy Inbox',
+    });
   }
 
-  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
+    auth: { persistSession: false },
+  });
   const { data, error } = await supabase
     .from('buddy_inbox_messages')
     .insert(message)
@@ -246,10 +316,17 @@ export default async function handler(req, res) {
 
   if (error) {
     if (error.code === '23505' && message.email_id) {
-      return jsonResponse(res, 200, { ok: true, duplicate: true, emailId: message.email_id });
+      return jsonResponse(res, 200, {
+        ok: true,
+        duplicate: true,
+        emailId: message.email_id,
+      });
     }
-    console.error('Buddy Inbox storage failed', error);
-    return jsonResponse(res, 500, { ok: false, error: 'Could not save Buddy Inbox message' });
+
+    return jsonResponse(res, 500, {
+      ok: false,
+      error: 'Could not save Buddy Inbox message',
+    });
   }
 
   return jsonResponse(res, 200, { ok: true, saved: data });

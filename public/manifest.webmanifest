@@ -1,7 +1,7 @@
 {
   "name": "Myles CRM",
   "short_name": "Myles CRM",
-  "description": "Myles CRM with offline viewing for core pages.",
+  "description": "Myles CRM for schedules, contacts and checklists.",
   "start_url": "index.html",
   "scope": "./",
   "display": "standalone",
