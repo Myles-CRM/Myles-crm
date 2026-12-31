@@ -1,9 +1,94 @@
--- CRM calendar reminder jobs. Run this migration in Supabase before enabling the new UI.
--- Reminder delivery is authoritative in this table; calendar metadata is only display state.
-create table if not exists public.event_reminders (
+-- Upgrade for the existing Myles CRM schema. Run once in one transaction.
+-- The original notes (including every checklist snapshot) are preserved.
+create schema if not exists crm_private;
+revoke all on schema crm_private from public, anon, authenticated;
+alter function public.crm_prevent_owner_change() set search_path = '';
+revoke execute on function public.crm_prevent_owner_change() from public, anon, authenticated;
+revoke all on public.buddy_inbox_messages from public, anon, authenticated;
+
+create unique index buddy_inbox_email_identity on public.buddy_inbox_messages(provider,email_id)
+  where email_id is not null and email_id <> '';
+alter table public.events
+  add column end_date date,
+  add column end_time text,
+  add column all_day boolean not null default false,
+  add column repeat_rule text not null default 'never' check (repeat_rule in ('never','daily','weekly','monthly','yearly')),
+  add column contact_ids uuid[] not null default '{}',
+  add column reminder_minutes integer check (reminder_minutes between 0 and 10080),
+  add constraint valid_end check (end_date is null or end_date >= date);
+alter table public.notes
+  add column updated_at timestamptz not null default now(),
+  add column list text not null default 'general',
+  add column due_date date, add column due_time time,
+  add column daily boolean not null default false,
+  add column completed_on date,
+  add column legacy_snapshot boolean not null default false;
+create index notes_owner_due on public.notes(owner_id,due_date) where not legacy_snapshot;
+create table public.calendar_feeds (
   id uuid primary key default gen_random_uuid(),
-  owner_id uuid,
-  event_id text,
+  owner_id uuid not null default auth.uid() references auth.users(id),
+  name text not null, url text not null check (url like 'https://%' and length(url)<=2048),
+  events jsonb not null default '[]' check(jsonb_typeof(events)='array' and pg_column_size(events)<4194304),
+  refreshed_at timestamptz, updated_at timestamptz not null default now(),
+  unique(owner_id,url)
+);
+-- Import only the newest daily list per account and category.
+with latest as (
+  select distinct on (owner_id,title) owner_id,title,body from public.notes
+  where title in ('Checklist: homework','Checklist: guitar','Checklist: bass','Checklist: double-bass',
+    'Checklist: trumpet','Checklist: drums','Checklist: piano','Checklist: general')
+  order by owner_id,title,created_at desc,id desc
+)
+insert into public.notes(owner_id,title,list,daily,completed_on)
+select owner_id,item->>'text',substr(title,12),true,
+  case when item->>'done'='true' then nullif(body::jsonb->>'day','')::date end
+from latest cross join lateral jsonb_array_elements(body::jsonb->'items') item
+where trim(item->>'text') <> '';
+update public.notes set legacy_snapshot=true where title in ('Checklist: homework','Checklist: guitar','Checklist: bass','Checklist: double-bass','Checklist: trumpet','Checklist: drums','Checklist: piano','Checklist: general') and left(body,1)='{';
+
+create function crm_private.touch_record() returns trigger language plpgsql set search_path='' as $$
+begin
+  if new.id is distinct from old.id or new.owner_id is distinct from old.owner_id then
+    raise exception 'Record identity is immutable';
+  end if;
+  new.updated_at := clock_timestamp();
+  return new;
+end;
+$$;
+do $$
+declare t text;
+begin
+  foreach t in array array['notes','events','contacts','calendar_feeds'] loop
+    execute format('alter table public.%I enable row level security',t);
+    execute format('revoke all on public.%I from public, anon, authenticated',t);
+    execute format('grant select,insert,update,delete on public.%I to authenticated',t);
+    execute format('create trigger crm_revision before update on public.%I for each row execute function crm_private.touch_record()',t);
+    if t in ('notes','events','contacts') then
+      execute format('alter policy %I on public.%I to authenticated using (owner_id=(select auth.uid()))', t||'_owner_select',t);
+      execute format('alter policy %I on public.%I to authenticated using (owner_id=(select auth.uid()))', t||'_owner_delete',t);
+      execute format('alter policy %I on public.%I to authenticated with check (owner_id=(select auth.uid()))',t||'_owner_insert',t);
+      execute format('alter policy %I on public.%I to authenticated using (owner_id=(select auth.uid())) with check (owner_id=(select auth.uid()))',t||'_owner_update',t);
+    else
+      execute format('create policy owner_access on public.%I for all to authenticated using (owner_id=(select auth.uid())) with check (owner_id=(select auth.uid()))',t);
+    end if;
+  end loop;
+end;
+$$;
+-- Server-only account binding for the personal inbox and legacy admin API.
+create table public.crm_binding (
+  singleton boolean primary key default true check(singleton),
+  owner_id uuid not null references auth.users(id)
+);
+alter table public.crm_binding enable row level security;
+revoke all on public.crm_binding from public,anon,authenticated,service_role;
+grant select on public.crm_binding to service_role;
+insert into public.crm_binding(owner_id)
+select distinct owner_id from public.notes;
+
+create table public.event_reminders (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  event_id uuid not null references public.events(id) on delete cascade,
   event_version text not null,
   event_title text not null,
   event_date date not null,
@@ -28,204 +113,48 @@ create table if not exists public.event_reminders (
   constraint event_reminders_status_check check (status in ('pending', 'processing', 'sent', 'failed', 'cancelled', 'expired'))
 );
 
--- Additive migration for the original reminder table.
-alter table public.event_reminders add column if not exists event_version text;
-alter table public.event_reminders add column if not exists owner_id uuid;
-alter table public.event_reminders add column if not exists event_id text;
-alter table public.event_reminders add column if not exists event_title text;
-alter table public.event_reminders add column if not exists event_date date;
-alter table public.event_reminders add column if not exists event_time text;
-alter table public.event_reminders add column if not exists event_location text;
-alter table public.event_reminders add column if not exists event_timezone text;
-alter table public.event_reminders add column if not exists event_at timestamptz;
-alter table public.event_reminders add column if not exists reminder_minutes integer;
-alter table public.event_reminders add column if not exists due_at timestamptz;
-alter table public.event_reminders add column if not exists email text;
-alter table public.event_reminders add column if not exists status text;
-alter table public.event_reminders add column if not exists attempt_count integer;
-alter table public.event_reminders add column if not exists locked_at timestamptz;
-alter table public.event_reminders add column if not exists idempotency_key text;
-alter table public.event_reminders add column if not exists claim_token text;
-alter table public.event_reminders add column if not exists sent_at timestamptz;
-alter table public.event_reminders add column if not exists send_error text;
-alter table public.event_reminders add column if not exists resend_id text;
-alter table public.event_reminders add column if not exists created_at timestamptz;
 
-update public.event_reminders
-set event_version = coalesce(event_version, id::text),
-    event_id = coalesce(event_id, id::text),
-    event_title = coalesce(event_title, 'Calendar event'),
-    event_date = coalesce(event_date, (now() at time zone 'Australia/Adelaide')::date),
-    event_timezone = coalesce(event_timezone, 'Australia/Adelaide'),
-    event_at = coalesce(event_at, (event_date::text || ' ' || coalesce(nullif(event_time, ''), '06:30'))::timestamp at time zone coalesce(event_timezone, 'Australia/Adelaide')),
-    reminder_minutes = coalesce(reminder_minutes, 15),
-    due_at = coalesce(due_at, event_at - make_interval(mins => coalesce(reminder_minutes, 15))),
-    email = coalesce(email, 'tacotrumpet001@gmail.com'),
-    attempt_count = coalesce(attempt_count, 0),
-    idempotency_key = coalesce(idempotency_key, id::text),
-    claim_token = coalesce(claim_token, id::text),
-    status = coalesce(status, case when sent_at is null then 'pending' else 'sent' end);
-update public.event_reminders
-set event_at = (event_date::text || ' ' || coalesce(nullif(event_time, ''), '06:30'))::timestamp at time zone event_timezone
-where event_at is null;
-update public.event_reminders set created_at = coalesce(created_at, now());
-update public.event_reminders
-set due_at = event_at - make_interval(mins => reminder_minutes)
-where due_at is null;
+alter table public.event_reminders enable row level security;
+revoke all on public.event_reminders from public,anon,authenticated,service_role;
+grant select,update on public.event_reminders to service_role;
+create unique index event_reminders_active_identity_idx on public.event_reminders(owner_id,event_id)
+  where status in ('pending','processing');
+create index event_reminders_due_idx on public.event_reminders(due_at) where status in ('pending','processing');
+create index event_reminders_event_idx on public.event_reminders(event_id);
+create index event_reminders_owner_idx on public.event_reminders(owner_id);
 
--- Keep the newest active row before the unique index is created. This makes the
--- migration safe to re-run against databases with duplicate legacy submissions.
-delete from public.event_reminders older
-using public.event_reminders newer
-where older.id <> newer.id
-  and older.event_id = newer.event_id
-  and older.event_version = newer.event_version
-  and older.email = newer.email
-  and older.reminder_minutes = newer.reminder_minutes
-  and older.status in ('pending', 'processing')
-  and newer.status in ('pending', 'processing')
-  and (older.created_at, older.id) < (newer.created_at, newer.id);
-
-alter table public.event_reminders alter column event_version set not null;
-alter table public.event_reminders alter column event_id set not null;
-alter table public.event_reminders alter column event_title set not null;
-alter table public.event_reminders alter column event_date set not null;
-alter table public.event_reminders alter column event_timezone set default 'Australia/Adelaide';
-alter table public.event_reminders alter column event_timezone set not null;
-alter table public.event_reminders alter column event_at set not null;
-alter table public.event_reminders alter column due_at set not null;
-alter table public.event_reminders alter column email set not null;
-alter table public.event_reminders alter column reminder_minutes set default 15;
-alter table public.event_reminders alter column reminder_minutes set not null;
-alter table public.event_reminders alter column status set default 'pending';
-alter table public.event_reminders alter column status set not null;
-alter table public.event_reminders alter column attempt_count set default 0;
-alter table public.event_reminders alter column attempt_count set not null;
-alter table public.event_reminders alter column idempotency_key set not null;
-alter table public.event_reminders alter column claim_token set default gen_random_uuid()::text;
-alter table public.event_reminders alter column created_at set default now();
-alter table public.event_reminders alter column created_at set not null;
-
--- The partial identity is what prevents repeated form submissions from creating two active jobs.
-create unique index if not exists event_reminders_active_identity_idx
-  on public.event_reminders (event_id, event_version, email, reminder_minutes)
-  where status in ('pending', 'processing');
-create index if not exists event_reminders_due_idx
-  on public.event_reminders (due_at)
-  where status = 'pending';
-
-drop function if exists public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean);
-create or replace function public.replace_event_reminder(
-  p_event_id text,
-  p_event_version text,
-  p_event_title text,
-  p_event_date date,
-  p_event_time text,
-  p_event_timezone text,
-  p_event_location text,
-  p_minutes integer,
-  p_email text,
-  p_enabled boolean,
-  p_owner_id uuid default null
-)
-returns public.event_reminders
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_event_at timestamptz;
-  v_due_at timestamptz;
-  v_owner_id uuid;
-  v_result public.event_reminders;
+-- A private trigger changes the queue in the same transaction as the event.
+-- Only the bound account can queue mail, only to its confirmed address.
+create function crm_private.schedule_event() returns trigger
+language plpgsql security definer set search_path='' as $$
+declare recipient text; starts timestamptz;
 begin
-  if coalesce(auth.role(), '') = 'authenticated' and auth.uid() is not null then
-    v_owner_id := auth.uid();
-  elsif coalesce(auth.role(), '') = 'service_role' and p_owner_id is not null then
-    v_owner_id := p_owner_id;
-  else
-    raise exception 'Authenticated owner or server owner is required';
-  end if;
-  if p_event_id is null or length(trim(p_event_id)) = 0 or length(p_event_id) > 200 then raise exception 'Event id is invalid'; end if;
-  if p_event_version is null or length(trim(p_event_version)) = 0 or length(p_event_version) > 200 then raise exception 'Event version is invalid'; end if;
-  if p_event_title is null or length(trim(p_event_title)) = 0 or length(p_event_title) > 500 then raise exception 'Event title is invalid'; end if;
-  if p_event_date is null then raise exception 'Event date is required'; end if;
-  if p_email is null or lower(trim(p_email)) <> 'tacotrumpet001@gmail.com' then raise exception 'Recipient is not allowed'; end if;
-  if p_minutes is null or p_minutes < 0 or p_minutes > 10080 then raise exception 'Reminder minutes must be between 0 and 10080'; end if;
-  if p_event_timezone is null or p_event_timezone <> 'Australia/Adelaide' then raise exception 'Unsupported event timezone'; end if;
-  if p_event_time is not null and p_event_time !~ '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'Event time is invalid'; end if;
-  if p_event_location is not null and length(p_event_location) > 500 then raise exception 'Event location is invalid'; end if;
-  if exists (
-    select 1 from public.event_reminders
-    where event_id = p_event_id and status in ('pending', 'processing')
-      and owner_id is distinct from v_owner_id
-  ) then raise exception 'Event is owned by another user'; end if;
-
-  -- All-day events use a 06:30 Adelaide wall-clock anchor. Timed events use their local wall-clock time.
-  v_event_at := (p_event_date::text || ' ' || coalesce(nullif(p_event_time, ''), '06:30'))::timestamp at time zone p_event_timezone;
-  v_due_at := v_event_at - make_interval(mins => p_minutes);
-
-  update public.event_reminders
-  set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Superseded by a newer event version'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
-
-  if not p_enabled then return; end if;
-
-  insert into public.event_reminders (
-    owner_id, event_id, event_version, event_title, event_date, event_time, event_timezone, event_at,
-    event_location, reminder, reminder_minutes, due_at, email, idempotency_key
-  ) values (
-    v_owner_id, p_event_id, p_event_version, p_event_title, p_event_date, p_event_time, p_event_timezone, v_event_at,
-    p_event_location, p_minutes::text || ' minutes before', p_minutes, v_due_at, lower(trim(p_email)),
-    p_event_id || ':' || p_event_version || ':' || lower(trim(p_email)) || ':' || p_minutes
-  )
-  on conflict (event_id, event_version, email, reminder_minutes) where status in ('pending', 'processing')
-  do update set event_title = excluded.event_title, event_date = excluded.event_date,
-    event_time = excluded.event_time, event_timezone = excluded.event_timezone, event_at = excluded.event_at,
-    event_location = excluded.event_location, due_at = excluded.due_at, status = 'pending', locked_at = null;
-
-  select * into v_result from public.event_reminders
-  where event_id = p_event_id and event_version = p_event_version and email = lower(trim(p_email))
-    and reminder_minutes = p_minutes and status = 'pending'
-  order by created_at desc limit 1;
-  return v_result;
+  if auth.uid() is not null and auth.uid() <> new.owner_id then raise exception 'Wrong account'; end if;
+  update public.event_reminders set status='cancelled',claim_token=null,locked_at=null
+    where owner_id=new.owner_id and event_id=new.id and status in ('pending','processing');
+  if new.deleted_at is not null or new.reminder_minutes is null then return new; end if;
+  select u.email into recipient from auth.users u join public.crm_binding b on b.owner_id=u.id
+    where u.id=new.owner_id and u.email_confirmed_at is not null;
+  if recipient is null then raise exception 'A confirmed workspace owner is required'; end if;
+  starts := (new.date + coalesce(nullif(new.time,'')::time,time '06:30')) at time zone 'Australia/Adelaide';
+  insert into public.event_reminders(owner_id,event_id,event_version,event_title,event_date,event_time,
+    event_at,event_location,reminder,reminder_minutes,due_at,email)
+  values(new.owner_id,new.id,gen_random_uuid()::text,new.title,new.date,new.time,starts,new.location,
+    new.reminder_minutes||' minutes before',new.reminder_minutes,starts-make_interval(mins=>new.reminder_minutes),recipient);
+  return new;
 end;
 $$;
-
-drop function if exists public.cancel_event_reminders(text);
-create or replace function public.cancel_event_reminders(p_event_id text, p_owner_id uuid default null)
-returns integer
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_count integer;
-  v_owner_id uuid;
-begin
-  if coalesce(auth.role(), '') = 'authenticated' and auth.uid() is not null then
-    v_owner_id := auth.uid();
-  elsif coalesce(auth.role(), '') = 'service_role' and p_owner_id is not null then
-    v_owner_id := p_owner_id;
-  else
-    raise exception 'Authenticated owner or server owner is required';
-  end if;
-  update public.event_reminders
-  set status = 'cancelled', locked_at = null, claim_token = null, send_error = 'Cancelled with event'
-  where event_id = p_event_id and owner_id = v_owner_id and status in ('pending', 'processing');
-  get diagnostics v_count = row_count;
-  return v_count;
-end;
-$$;
+revoke all on function crm_private.schedule_event() from public,anon,authenticated;
+create trigger event_schedule after insert or update of title,date,time,location,reminder_minutes,deleted_at
+on public.events for each row execute function crm_private.schedule_event();
 
 create or replace function public.claim_due_event_reminders(
   p_now timestamptz default now(), p_limit integer default 25, p_lease_minutes integer default 10, p_grace_hours integer default 24
 )
 returns setof public.event_reminders
-language plpgsql security definer set search_path = public
+language plpgsql security invoker set search_path = ''
 as $$
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then raise exception 'Worker claims require service role'; end if;
   if p_limit is null or p_limit < 1 or p_limit > 100 then raise exception 'Invalid claim limit'; end if;
   if p_lease_minutes is null or p_lease_minutes < 1 or p_lease_minutes > 120 then raise exception 'Invalid lease'; end if;
   if p_grace_hours is null or p_grace_hours < 1 or p_grace_hours > 168 then raise exception 'Invalid grace window'; end if;
@@ -233,6 +162,9 @@ begin
   update public.event_reminders
   set status = 'expired', locked_at = null, claim_token = null, send_error = 'Reminder expired after outage grace window'
   where status in ('pending', 'processing') and due_at < p_now - make_interval(hours => p_grace_hours);
+
+  update public.event_reminders set status='failed', locked_at=null, claim_token=null
+  where status='processing' and attempt_count>=3 and locked_at < p_now - make_interval(mins=>p_lease_minutes);
 
   return query
   with candidates as (
@@ -258,12 +190,11 @@ create or replace function public.complete_event_reminder(
   p_error text default null
 )
 returns boolean
-language plpgsql security definer set search_path = public
+language plpgsql security invoker set search_path = ''
 as $$
 declare
   v_rows integer;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then raise exception 'Worker completion requires service role'; end if;
   if p_id is null or p_claim_token is null or length(trim(p_claim_token)) = 0 then
     raise exception 'Reminder completion identity is required';
   end if;
@@ -283,16 +214,8 @@ begin
 end;
 $$;
 
-revoke all on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) from public, anon, authenticated;
-revoke all on function public.cancel_event_reminders(text,uuid) from public, anon, authenticated;
+
 revoke all on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) from public, anon, authenticated;
 revoke all on function public.complete_event_reminder(uuid,text,boolean,text,text) from public, anon, authenticated;
-grant execute on function public.replace_event_reminder(text,text,text,date,text,text,text,integer,text,boolean,uuid) to authenticated, service_role;
-grant execute on function public.cancel_event_reminders(text,uuid) to authenticated, service_role;
 grant execute on function public.claim_due_event_reminders(timestamptz,integer,integer,integer) to service_role;
 grant execute on function public.complete_event_reminder(uuid,text,boolean,text,text) to service_role;
-
-alter table public.event_reminders enable row level security;
-drop policy if exists "Anyone can add event reminders" on public.event_reminders;
-create policy "Reminder RPC owns inserts" on public.event_reminders for insert to authenticated with check (false);
--- Service role performs claims and delivery updates; the browser uses the two RPCs above.

@@ -24,19 +24,25 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Write file
+        env:
+          BRANCH: ${{ inputs.branch }}
+          DEST: ${{ inputs.file_path }}
+          CONTENT: ${{ inputs.text }}
+        shell: bash
         run: |
-          git config user.name "Myles-Andy-bot"
-          git config user.email "tacotrumpet001+andy@gmail.com"
-          git checkout -b "${{ github.event.inputs.branch }}"
-          mkdir -p "$(dirname "${{ github.event.inputs.file_path }}")"
-          printf '%s\n' "${{ github.event.inputs.text }}" > "${{ github.event.inputs.file_path }}"
-          git add -A
-          git commit -m "Gateway write: ${{ github.event.inputs.file_path }}"
-          git push -u origin "${{ github.event.inputs.branch }}"
+          set -eu
+          git check-ref-format --branch "$BRANCH"
+          [[ "$BRANCH" != main && "$BRANCH" != -* ]]
+          [[ "$DEST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ && "$DEST" != *..* ]]
+          target="$(realpath -m -- "$DEST")"
+          [[ "$target" == "$GITHUB_WORKSPACE/$DEST" ]]
+          mkdir -p -- "$(dirname -- "$DEST")"
+          printf '%s\n' "$CONTENT" > "$DEST"
 
       - name: Open PR
         uses: peter-evans/create-pull-request@v6
         with:
+          commit-message: "Update CRM file through PR Gateway"
           token: ${{ github.token }}
           branch: ${{ github.event.inputs.branch }}
           title: "Gateway: ${{ github.event.inputs.file_path }}"

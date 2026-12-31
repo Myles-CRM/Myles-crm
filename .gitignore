@@ -1,3 +1,5 @@
-public/runtime-config.js
-
 node_modules/
+.env*
+.vercel/
+public/runtime-config.js
+public/assets/workspace.js

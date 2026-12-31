@@ -4,19 +4,21 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": "22.x"
   },
   "scripts": {
-    "dev": "netlify dev",
     "build": "node scripts/generate-runtime-config.mjs",
-    "lint": "echo \"No linter configured\"",
-    "test:buddy-inbox": "node scripts/test-buddy-inbox-actions.mjs",
-    "test:buddy-inbox-webhook": "node scripts/test-buddy-inbox-webhook.mjs",
-    "test:reminder-safety": "node scripts/test-reminder-safety.mjs",
-    "test:reminder-behavior": "node scripts/test-reminder-behavior.mjs",
-    "test:calendar-reminders-api": "node scripts/test-calendar-reminders-api.mjs"
+    "lint": "node scripts/check.mjs",
+    "test": "node --test --test-concurrency=1 scripts/test-*.mjs"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.45.0"
+    "@supabase/supabase-js": "2.121.0",
+    "ical.js": "2.2.1",
+    "ipaddr.js": "2.5.0",
+    "lucide": "1.98.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "esbuild": "0.28.2"
   }
 }
