@@ -157,7 +157,9 @@ export function modal(title, body, submit, remove, caption = 'Save') {
     f.querySelector('[data-action="remove"]').onclick = () => {
       if (
         confirm(
-          'Delete this record? For a repeating event this removes the whole series.',
+          title === 'Edit series'
+            ? 'Delete every occurrence of this event?'
+            : 'Delete this ' + title.replace(/^Edit /, '').toLowerCase() + '?',
         )
       )
         run(remove);

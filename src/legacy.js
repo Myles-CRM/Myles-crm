@@ -52,7 +52,10 @@ export async function restore(owner, store, scoped) {
           notes: c.notes || '',
         };
         for (const k of ['phone', 'email', 'address']) {
-          const items = entries(c[k + 's'] || c[k], k);
+          const items = entries(
+            c[k === 'address' ? 'addresses' : k + 's'] || c[k],
+            k,
+          );
           values[k] =
             k === 'phone'
               ? JSON.stringify(items)
@@ -94,7 +97,13 @@ export async function restore(owner, store, scoped) {
           await add('calendar_feeds', full + f.id, {
             name: f.name || 'Calendar',
             url: f.url,
-            events: f.events || [],
+            events: (f.events || []).map((e) => ({
+              ...e,
+              end_date: e.endDate || e.date,
+              end_time: e.endTime || '',
+              all_day: !!e.allDay,
+              repeat_rule: e.repeat || 'never',
+            })),
           });
       }
     if (key.startsWith('notes-')) {

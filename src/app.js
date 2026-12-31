@@ -1,6 +1,16 @@
 import { client, start } from './auth.js';
 import { createStore } from './data.js';
-import { lists, today, done, monthShift, zone } from './model.js';
+import {
+  lists,
+  today,
+  done,
+  monthShift,
+  zone,
+  localMinute,
+  alertMinute,
+  schedule,
+  shift,
+} from './model.js';
 import {
   pages,
   people,
@@ -67,7 +77,7 @@ function workspace(user) {
    .join('')}
  <button class="account" data-action="settings"><span class="avatar">${esc(initials)}</span><span>Account<small>${esc(user.email)}</small></span>${icon('settings')}</button></nav>
  <main><header><strong>${pages[page]}</strong><span></span><div id="sync" role="status"></div>${tool('refresh', 'Refresh', 'refresh')}${tool('settings', 'Account settings', 'settings')}</header>
- <div id="notice" role="status"></div><div id="view"></div></main></div>`;
+ <div id="notice" role="status"></div><div id="due" role="status"></div><div id="view"></div></main></div>`;
   const view = $('#view');
   function render() {
     if (!loaded) return;
@@ -82,6 +92,7 @@ function workspace(user) {
       block: 'nearest',
       inline: 'nearest',
     });
+    showDue();
     const field = $('.search input');
     if (field) field.value = s.query;
     const quick = $('.quick');
@@ -110,8 +121,43 @@ function workspace(user) {
           quick.querySelector('input').disabled = false;
         }
       };
-      $('.completed').ontoggle = (e) => (s.completed = e.target.open);
+      $('.completed')?.addEventListener('toggle', (e) => {
+        s.completed = e.target.open;
+      });
     }
+  }
+  function showDue() {
+    const due = $('#due');
+    if (!due || !loaded) return;
+    const minute = localMinute(),
+      day = minute.slice(0, 10);
+    const notes = r.notes.filter(
+      (n) =>
+        !done(n) &&
+        n.due_time?.slice(0, 5) === minute.slice(11) &&
+        (n.daily ? !n.due_date || n.due_date <= day : n.due_date === day),
+    );
+    const upcoming = r.events.filter((e) => e.reminder_minutes != null);
+    const planned = schedule(upcoming, day, shift(day, 8));
+    const ringing = [
+      ...new Map(
+        [...planned.values()]
+          .flat()
+          .filter((e) => alertMinute(e) === minute)
+          .map((e) => [e.id, e]),
+      ).values(),
+    ];
+    due.innerHTML =
+      notes
+        .map((n) =>
+          button('note', 'Due now · ' + n.title, 'bell', 'alert', n.id),
+        )
+        .join('') +
+      ringing
+        .map((e) =>
+          button('event', 'Reminder · ' + e.title, 'bell', 'alert', e.id),
+        )
+        .join('');
   }
   function inbox() {
     return `<div class="heading"><h1>Buddy Inbox</h1></div><section class="panel">${messages.map((m) => `<details><summary>${esc(m.subject)}</summary><small>${esc(m.fromEmail)} · ${esc(new Date(m.receivedAt).toLocaleString())}</small><p>${esc(m.summary)}</p></details>`).join('') || empty('inbox', 'Inbox is empty')}</section>`;
@@ -182,7 +228,13 @@ function workspace(user) {
           s.list = saved.list;
       }
       if (t === 'events' && fields) s.day = saved.date;
-      render();
+      try {
+        render();
+      } catch {
+        $('#sync').textContent = 'Saved';
+        message('Saved to Supabase. Refresh to display the changes.', true);
+        return saved;
+      }
       $('#sync').innerHTML = icon('cloud', 17) + ' Saved';
       message(fields ? 'Saved to Supabase' : 'Removed');
       return saved;
@@ -376,10 +428,12 @@ function workspace(user) {
     if (e.persisted) location.reload();
   });
   document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) showDue();
     if (!document.hidden && Date.now() - lastLoaded > 60000) load();
   });
   setInterval(() => {
     if (document.hidden || $('dialog')?.open || !loaded) return;
+    showDue();
     if (previousDay !== today()) {
       if (s.day === previousDay) s.day = today();
       previousDay = today();

@@ -1,6 +1,7 @@
 import { esc, icon, tool, button, empty, search } from './ui.js';
 import {
   today,
+  alertMinute,
   shift,
   monthShift,
   dateOf,
@@ -101,9 +102,7 @@ export function dashboard(s, r) {
           .flat()
           .filter((e) => {
             if (e.reminder_minutes == null) return false;
-            const t = new Date(e.occurs + 'T' + (e.time || '06:30') + ':00Z');
-            t.setUTCMinutes(t.getUTCMinutes() - e.reminder_minutes);
-            return t.toISOString().slice(0, 10) === now;
+            return alertMinute(e).slice(0, 10) === now;
           })
           .filter(
             (e, i, arr) =>
@@ -115,11 +114,10 @@ export function dashboard(s, r) {
  ${week(d, map)}
  ${alerts
    .map((e) => {
-     const at = new Date(e.occurs + 'T' + (e.time || '06:30') + ':00Z');
-     at.setUTCMinutes(at.getUTCMinutes() - e.reminder_minutes);
+     const at = alertMinute(e);
      return button(
        'event',
-       time(at.toISOString().slice(11, 16)) + ' · ' + e.title,
+       time(at.slice(11, 16)) + ' · ' + e.title,
        'bell',
        'alert',
        e.id,
@@ -137,7 +135,7 @@ function sortNotes(a, b) {
     (a.daily ? today() : a.due_date || 'z').localeCompare(
       b.daily ? today() : b.due_date || 'z',
     ) ||
-    (a.due_time || '').localeCompare(b.due_time || '') ||
+    (a.due_time || 'z').localeCompare(b.due_time || 'z') ||
     b.updated_at.localeCompare(a.updated_at)
   );
 }

@@ -36,7 +36,7 @@ export function monthShift(key, delta) {
 export const fmt = (key, options = { day: 'numeric', month: 'short' }) =>
   dateOf(key).toLocaleDateString('en-AU', { ...options, timeZone: 'UTC' });
 export const time = (value) =>
-  value
+  /^(?:[01]\d|2[0-3]):[0-5]\d/.test(value)
     ? (+value.slice(0, 2) % 12 || 12) +
       value.slice(2, 5) +
       (+value.slice(0, 2) < 12 ? ' am' : ' pm')
@@ -129,4 +129,26 @@ export function schedule(events, from, until) {
         a.title.localeCompare(b.title),
     );
   return days;
+}
+
+const clock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: zone,
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+export const localMinute = (stamp = new Date()) =>
+  today(stamp) + 'T' + clock.format(stamp);
+// Convert the occurrence's local start, then subtract elapsed minutes across DST.
+export function alertMinute(event) {
+  const clockTime = event.time?.slice(0, 5) || '06:30';
+  const start = Date.parse(event.occurs + 'T' + clockTime + ':00Z');
+  if (!Number.isFinite(start)) return '';
+  let at = start;
+  for (let i = 0; i < 3; i++) {
+    const offset = start - Date.parse(localMinute(new Date(at)) + ':00Z');
+    if (!offset) break;
+    at += offset;
+  }
+  return localMinute(new Date(at - event.reminder_minutes * 60000));
 }

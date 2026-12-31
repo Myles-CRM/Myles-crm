@@ -110,3 +110,13 @@ assert.equal(store.records.notes.length, 517);
 console.log(
   'Date, schedule, checklist, contact, import, server permissions and pagination checks passed',
 );
+
+const { alertMinute } = await import('../src/model.js');
+assert.equal(
+  alertMinute({ occurs: '2026-10-04', time: '03:15', reminder_minutes: 30 }),
+  '2026-10-04T01:45',
+);
+assert.equal(
+  alertMinute({ occurs: '2026-12-31', time: '00:10', reminder_minutes: 30 }),
+  '2026-12-30T23:40',
+);
